@@ -1,0 +1,21 @@
+{
+  "name": "tacitia",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first Causal Mirror & Morning/End-of-Day learning layer for AI development.",
+  "workspaces": [
+    "packages/core",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @tacitia/web run dev",
+    "build": "npm --workspace @tacitia/core run build && npm --workspace @tacitia/web run build",
+    "test": "vitest run",
+    "tacitia": "npm --workspace @tacitia/core run cli --"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
