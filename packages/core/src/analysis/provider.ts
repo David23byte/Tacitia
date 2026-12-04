@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { ConceptCategorySchema, MicroUnitKindSchema } from "../types.js";
+import {
+  compileGeminiResponseSchema,
+  compileStrictJsonSchema,
+  type FlatObjectSpec,
+} from "./schemaCompiler.js";
 
 export type LlmProviderName = "anthropic" | "openai" | "gemini";
 
@@ -45,6 +50,9 @@ export const LlmCausalCatchPayloadSchema = z.object({
   conceptName: z.string().min(2),
   conceptCategory: ConceptCategorySchema,
   conceptSummary: z.string().min(10),
+  citedEditId: z.string().nullable().optional().default(null),
+  diffAnnotation: z.string().nullable().optional().default(null),
+  realityCheck: z.string().min(5).optional().default("Inspect the modified files before merging to confirm the real invariant holds."),
   microUnit: z
     .object({
       kind: MicroUnitKindSchema,
@@ -62,37 +70,24 @@ export const LlmCausalCatchPayloadSchema = z.object({
 export type LlmCausalCatchPayload = z.infer<typeof LlmCausalCatchPayloadSchema>;
 
 /**
- * Provider-native JSON Schema enforced across Anthropic (forced tool_choice),
- * OpenAI (strict json_schema), and Gemini (responseSchema) — zero regex JSON scraping.
+ * Single-source flat descriptor compiled into Anthropic tool_choice, OpenAI strict json_schema,
+ * and Gemini OpenAPI 3.0 responseSchema — zero 3-way schema drift, zero `oneOf`/`anyOf`.
  */
-const CAUSAL_CATCH_JSON_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: [
-    "skillCalibration",
-    "humanFraming",
-    "aiBehavior",
-    "isAiComplicity",
-    "evidenceExcerpt",
-    "conceptSlug",
-    "conceptName",
-    "conceptCategory",
-    "conceptSummary",
-    "microUnit",
-  ],
+export const CAUSAL_CATCH_SCHEMA_SPEC: FlatObjectSpec = {
+  kind: "object",
   properties: {
     skillCalibration: {
-      type: "string",
+      kind: "string",
       enum: ["novice_builder", "active_builder_mid", "senior_staff"],
     },
-    humanFraming: { type: "string" },
-    aiBehavior: { type: "string" },
-    isAiComplicity: { type: "boolean" },
-    evidenceExcerpt: { type: "string" },
-    conceptSlug: { type: "string" },
-    conceptName: { type: "string" },
+    humanFraming: { kind: "string" },
+    aiBehavior: { kind: "string" },
+    isAiComplicity: { kind: "boolean" },
+    evidenceExcerpt: { kind: "string" },
+    conceptSlug: { kind: "string" },
+    conceptName: { kind: "string" },
     conceptCategory: {
-      type: "string",
+      kind: "string",
       enum: [
         "engineering_fundamentals",
         "systems_and_infra",
@@ -101,65 +96,37 @@ const CAUSAL_CATCH_JSON_SCHEMA = {
         "product_and_design_spec",
       ],
     },
-    conceptSummary: { type: "string" },
-    microUnit: {
-      type: "object",
-      additionalProperties: false,
-      required: ["kind", "prompt", "choices", "correctIndex", "rationale", "pinnableRule"],
-      properties: {
-        kind: { type: "string", enum: ["prediction", "vocab_compression", "contrastive"] },
-        prompt: { type: "string" },
-        choices: {
-          type: "array",
-          items: { type: "string" },
-          minItems: 3,
-          maxItems: 3,
-        },
-        correctIndex: { type: "integer", minimum: 0, maximum: 2 },
-        rationale: { type: "string" },
-        pinnableRule: { type: "string" },
-      },
+    conceptSummary: { kind: "string" },
+    citedEditId: {
+      kind: "string",
+      nullable: true,
+      description: "ID of the verbatim EditEvent (e.g. 'e1') that proves the catch, or null if no edits apply.",
     },
-  },
-} as const;
-
-/** Gemini responseSchema omits `additionalProperties` for strict OpenAPI 3.0 subset compatibility. */
-const GEMINI_RESPONSE_SCHEMA = {
-  type: "OBJECT",
-  required: [...CAUSAL_CATCH_JSON_SCHEMA.required],
-  properties: {
-    skillCalibration: { type: "STRING", enum: ["novice_builder", "active_builder_mid", "senior_staff"] },
-    humanFraming: { type: "STRING" },
-    aiBehavior: { type: "STRING" },
-    isAiComplicity: { type: "BOOLEAN" },
-    evidenceExcerpt: { type: "STRING" },
-    conceptSlug: { type: "STRING" },
-    conceptName: { type: "STRING" },
-    conceptCategory: {
-      type: "STRING",
-      enum: [
-        "engineering_fundamentals",
-        "systems_and_infra",
-        "ai_engineering",
-        "agent_steering",
-        "product_and_design_spec",
-      ],
+    diffAnnotation: {
+      kind: "string",
+      nullable: true,
+      description: "Concise plain-English inline gloss (<=12 words) explaining the cited edit, or null.",
     },
-    conceptSummary: { type: "STRING" },
+    realityCheck: {
+      kind: "string",
+      description: "One-line 10-second empirical check tailored to the user's session source.",
+    },
     microUnit: {
-      type: "OBJECT",
-      required: ["kind", "prompt", "choices", "correctIndex", "rationale", "pinnableRule"],
+      kind: "object",
       properties: {
-        kind: { type: "STRING", enum: ["prediction", "vocab_compression", "contrastive"] },
-        prompt: { type: "STRING" },
-        choices: { type: "ARRAY", items: { type: "STRING" } },
-        correctIndex: { type: "INTEGER" },
-        rationale: { type: "STRING" },
-        pinnableRule: { type: "STRING" },
+        kind: { kind: "string", enum: ["prediction", "vocab_compression", "contrastive"] },
+        prompt: { kind: "string" },
+        choices: { kind: "string_array", minItems: 3, maxItems: 3 },
+        correctIndex: { kind: "integer", minimum: 0, maximum: 2 },
+        rationale: { kind: "string" },
+        pinnableRule: { kind: "string" },
       },
     },
   },
 };
+
+export const CAUSAL_CATCH_JSON_SCHEMA = compileStrictJsonSchema(CAUSAL_CATCH_SCHEMA_SPEC);
+export const GEMINI_RESPONSE_SCHEMA = compileGeminiResponseSchema(CAUSAL_CATCH_SCHEMA_SPEC);
 
 export interface ProviderStatus {
   activeProvider: LlmProviderName | null;
@@ -195,6 +162,32 @@ function stripTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWith429Backoff(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  options: { maxRetries: number; baseDelayMs: number }
+): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    const res = await fetchFn(url, init);
+    if (res.status !== 429 || attempt >= options.maxRetries) {
+      return res;
+    }
+    const retryAfterSec = Number(res.headers.get("retry-after"));
+    const delayMs =
+      Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 5
+        ? retryAfterSec * 1000
+        : options.baseDelayMs * Math.pow(2, attempt);
+    attempt += 1;
+    await sleep(delayMs);
+  }
+}
+
 export async function callLlmForCausalCatch(params: {
   provider: LlmProviderName;
   systemPrompt: string;
@@ -202,10 +195,15 @@ export async function callLlmForCausalCatch(params: {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  retryBaseDelayMs?: number;
 }): Promise<LlmCausalCatchPayload> {
   const env = params.env ?? process.env;
   const fetchFn = params.fetchImpl ?? fetch;
   const timeoutMs = params.timeoutMs ?? 30_000;
+  const retryOptions = {
+    maxRetries: 2,
+    baseDelayMs: params.retryBaseDelayMs ?? 400,
+  };
   const signal = AbortSignal.timeout(timeoutMs);
 
   let rawStructured: unknown;
@@ -215,29 +213,34 @@ export async function callLlmForCausalCatch(params: {
       const apiKey = env.ANTHROPIC_API_KEY;
       if (!apiKey) throw new NoProviderConfiguredError();
       const base = stripTrailingSlash(env.TACITIA_ANTHROPIC_BASE_URL || "https://api.anthropic.com");
-      const res = await fetchFn(`${base}/v1/messages`, {
-        method: "POST",
-        signal,
-        headers: {
-          "content-type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
+      const res = await fetchWith429Backoff(
+        fetchFn,
+        `${base}/v1/messages`,
+        {
+          method: "POST",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+          body: JSON.stringify({
+            model: env.TACITIA_ANTHROPIC_MODEL || "claude-sonnet-4-20250514",
+            max_tokens: 3000,
+            system: params.systemPrompt,
+            tools: [
+              {
+                name: "emit_causal_catch",
+                description: "Emit the structured Tacitia Causal Catch analysis.",
+                input_schema: CAUSAL_CATCH_JSON_SCHEMA,
+              },
+            ],
+            tool_choice: { type: "tool", name: "emit_causal_catch" },
+            messages: [{ role: "user", content: params.userPrompt }],
+          }),
         },
-        body: JSON.stringify({
-          model: env.TACITIA_ANTHROPIC_MODEL || "claude-sonnet-4-20250514",
-          max_tokens: 1400,
-          system: params.systemPrompt,
-          tools: [
-            {
-              name: "emit_causal_catch",
-              description: "Emit the structured Tacitia Causal Catch analysis.",
-              input_schema: CAUSAL_CATCH_JSON_SCHEMA,
-            },
-          ],
-          tool_choice: { type: "tool", name: "emit_causal_catch" },
-          messages: [{ role: "user", content: params.userPrompt }],
-        }),
-      });
+        retryOptions
+      );
       if (res.status === 401 || res.status === 403) throw new ProviderAuthError("anthropic", res.status);
       if (!res.ok) throw new ProviderResponseError("anthropic", `HTTP ${res.status}`);
       const data = (await res.json()) as {
@@ -254,29 +257,34 @@ export async function callLlmForCausalCatch(params: {
       const apiKey = env.OPENAI_API_KEY;
       if (!apiKey) throw new NoProviderConfiguredError();
       const base = stripTrailingSlash(env.TACITIA_OPENAI_BASE_URL || "https://api.openai.com");
-      const res = await fetchFn(`${base}/v1/chat/completions`, {
-        method: "POST",
-        signal,
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: env.TACITIA_OPENAI_MODEL || "gpt-4.1",
-          response_format: {
-            type: "json_schema",
-            json_schema: {
-              name: "causal_catch",
-              strict: true,
-              schema: CAUSAL_CATCH_JSON_SCHEMA,
-            },
+      const res = await fetchWith429Backoff(
+        fetchFn,
+        `${base}/v1/chat/completions`,
+        {
+          method: "POST",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${apiKey}`,
           },
-          messages: [
-            { role: "system", content: params.systemPrompt },
-            { role: "user", content: params.userPrompt },
-          ],
-        }),
-      });
+          body: JSON.stringify({
+            model: env.TACITIA_OPENAI_MODEL || "gpt-4.1",
+            response_format: {
+              type: "json_schema",
+              json_schema: {
+                name: "causal_catch",
+                strict: true,
+                schema: CAUSAL_CATCH_JSON_SCHEMA,
+              },
+            },
+            messages: [
+              { role: "system", content: params.systemPrompt },
+              { role: "user", content: params.userPrompt },
+            ],
+          }),
+        },
+        retryOptions
+      );
       if (res.status === 401 || res.status === 403) throw new ProviderAuthError("openai", res.status);
       if (!res.ok) throw new ProviderResponseError("openai", `HTTP ${res.status}`);
       const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -290,22 +298,27 @@ export async function callLlmForCausalCatch(params: {
         env.TACITIA_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com"
       );
       const model = env.TACITIA_GEMINI_MODEL || "gemini-2.5-flash";
-      const res = await fetchFn(`${base}/v1beta/models/${model}:generateContent`, {
-        method: "POST",
-        signal,
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: params.systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseSchema: GEMINI_RESPONSE_SCHEMA,
+      const res = await fetchWith429Backoff(
+        fetchFn,
+        `${base}/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": apiKey,
           },
-        }),
-      });
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: params.systemPrompt }] },
+            contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              responseSchema: GEMINI_RESPONSE_SCHEMA,
+            },
+          }),
+        },
+        retryOptions
+      );
       if (res.status === 401 || res.status === 403) throw new ProviderAuthError("gemini", res.status);
       if (!res.ok) throw new ProviderResponseError("gemini", `HTTP ${res.status}`);
       const data = (await res.json()) as {

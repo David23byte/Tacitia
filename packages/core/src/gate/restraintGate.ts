@@ -30,12 +30,6 @@ const PROMPT_MYTH_RE =
 const ACUTE_FRUSTRATION_RE =
   /\b(stop talking nonsense|bullshit|fucking|fuck you|idiot|stupid ai|useless|garbage|wtf)\b/i;
 
-const TERSE_APPROVAL_RE =
-  /^(?:yes|yeah|yep|ok|okay|proceed|go|do it|option [a1]|sure|sounds good|approved?)\.?!?$/i;
-
-const ARCHITECTURAL_CHOICE_RE =
-  /\b(two options|options:|trade-?offs?:|which one do you want|want me to just do|architecture|migration|database|schema|recommended)\b/i;
-
 function classifySessionType(allText: string): RestraintDecision["sessionType"] {
   const lower = allText.toLowerCase();
   if (/\b(tool call|subagent|system prompt|llm|hot context|structured output|reward hack|eval|mcp|agent loop)\b/.test(lower)) {
@@ -137,20 +131,6 @@ export function evaluateRestraintGate(transcript: NormalizedTranscript): Restrai
   const allAssistantText = assistantTurns.map((t) => t.content).join("\n");
   const allText = `${allUserText}\n${allAssistantText}`;
 
-  let defaultAcceptanceSignals = 0;
-  for (let i = 1; i < turns.length; i += 1) {
-    const prev = turns[i - 1];
-    const curr = turns[i];
-    if (
-      prev.role === "assistant" &&
-      curr.role === "user" &&
-      ARCHITECTURAL_CHOICE_RE.test(prev.content) &&
-      TERSE_APPROVAL_RE.test(curr.content.trim())
-    ) {
-      defaultAcceptanceSignals += 1;
-    }
-  }
-
   const signals: FrictionSignals = {
     turnCount: turns.length,
     userTurnCount: userTurns.length,
@@ -160,7 +140,8 @@ export function evaluateRestraintGate(transcript: NormalizedTranscript): Restrai
     buildTestDeployWaits: assistantTurns.filter((t) => BUILD_WAIT_RE.test(t.content)).length,
     interruptCount: userTurns.filter((t) => INTERRUPT_RE.test(t.content)).length,
     promptMythSignals: userTurns.filter((t) => PROMPT_MYTH_RE.test(t.content)).length,
-    defaultAcceptanceSignals,
+    // Standalone prose-only terse-approval scoring removed in V1.2a to prevent false-positive backseat-architect backfire.
+    defaultAcceptanceSignals: 0,
     acuteFrustrationSignals: userTurns.filter((t) => ACUTE_FRUSTRATION_RE.test(t.content)).length,
     isUnlabeledRawPaste: false,
   };
@@ -211,7 +192,6 @@ export function evaluateRestraintGate(transcript: NormalizedTranscript): Restrai
     signals.revertSignals * 2 +
     signals.jargonConfusionCount * 3 +
     signals.promptMythSignals * 3 +
-    signals.defaultAcceptanceSignals * 2 +
     signals.interruptCount;
 
   if (turns.length < 3 || (frictionScore < 2 && signals.buildTestDeployWaits < 2)) {
@@ -239,7 +219,6 @@ export function evaluateRestraintGate(transcript: NormalizedTranscript): Restrai
   if (signals.revertSignals > 0) reasons.push(`${signals.revertSignals} revert/undo signal(s)`);
   if (signals.jargonConfusionCount > 0) reasons.push(`${signals.jargonConfusionCount} conceptual confusion turn(s)`);
   if (signals.promptMythSignals > 0) reasons.push("prompt-theater/myth signal");
-  if (signals.defaultAcceptanceSignals > 0) reasons.push("terse approval of an architectural fork");
   if (signals.buildTestDeployWaits > 0) reasons.push("natural build/test wait window");
 
   return {

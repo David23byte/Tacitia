@@ -12,6 +12,7 @@ export interface LocalSessionFile {
   fileName: string;
   sizeBytes: number;
   modifiedAt: string;
+  source?: "claude_code_jsonl" | "codex_jsonl";
 }
 
 export interface UploadResultItem {
@@ -107,6 +108,14 @@ export const api = {
         body: JSON.stringify({ selectedIndex, scope }),
       }
     ),
+  markUncertainReveal: (microUnitId: string, scope: "demo" | "personal") =>
+    requestJson<{ demoState?: TacitiaState; personalState?: TacitiaState }>(
+      `/api/micro-units/${encodeURIComponent(microUnitId)}/uncertain`,
+      {
+        method: "POST",
+        body: JSON.stringify({ scope }),
+      }
+    ),
   setConceptStatus: (
     slug: string,
     status: ConceptRecord["status"],
@@ -120,6 +129,14 @@ export const api = {
         body: JSON.stringify({ status, scope, evidence }),
       }
     ),
+  exportConceptRule: (slug: string, scope: "demo" | "personal") =>
+    requestJson<{ demoState?: TacitiaState; personalState?: TacitiaState }>(
+      `/api/concepts/${encodeURIComponent(slug)}/export-rule`,
+      {
+        method: "POST",
+        body: JSON.stringify({ scope }),
+      }
+    ),
   dismissCatch: (catchId: string, scope: "demo" | "personal") =>
     requestJson<{ demoState?: TacitiaState; personalState?: TacitiaState }>(
       `/api/catches/${encodeURIComponent(catchId)}/dismiss`,
@@ -130,4 +147,7 @@ export const api = {
     ),
   resetDemo: () =>
     requestJson<{ demoState: TacitiaState }>("/api/demo/reset", { method: "POST" }),
+  getBridgeToken: () => requestJson<{ bridgeToken: string }>("/api/settings/bridge"),
+  rotateBridgeToken: () =>
+    requestJson<{ bridgeToken: string }>("/api/settings/bridge/rotate", { method: "POST" }),
 };

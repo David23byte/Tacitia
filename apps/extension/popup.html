@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tacitia Local Bridge</title>
+    <style>
+      :root {
+        --paper: #faf8f5;
+        --card: #ffffff;
+        --ink: #1e1c1a;
+        --muted: #5c5752;
+        --border: #e5dfd7;
+        --amber: #b45309;
+        --amber-bg: #fef3c7;
+        --sage: #15803d;
+        --sage-bg: #dcfce7;
+        --danger: #b91c1c;
+        --danger-bg: #fee2e2;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        width: 340px;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .shell {
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 10px;
+      }
+
+      .brand {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-family: Georgia, "Newsreader", serif;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .brand span {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 500;
+        background: var(--card);
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #a8a29e;
+      }
+
+      .dot.ok {
+        background: var(--sage);
+      }
+
+      .dot.warn {
+        background: var(--amber);
+      }
+
+      .dot.err {
+        background: var(--danger);
+      }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .label {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      .site-chip {
+        font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, monospace;
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: var(--paper);
+        border: 1px solid var(--border);
+      }
+
+      .metric {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .metric strong {
+        color: var(--ink);
+      }
+
+      .btn {
+        appearance: none;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 9px 12px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        width: 100%;
+        text-align: center;
+        transition: opacity 0.15s ease, background 0.15s ease;
+      }
+
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .btn-primary {
+        background: var(--ink);
+        color: #ffffff;
+        border-color: var(--ink);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        opacity: 0.9;
+      }
+
+      .btn-secondary {
+        background: var(--card);
+        color: var(--ink);
+      }
+
+      .btn-secondary:hover:not(:disabled) {
+        background: var(--paper);
+      }
+
+      .feedback {
+        display: none;
+        border-radius: 8px;
+        padding: 10px 11px;
+        font-size: 12px;
+        border: 1px solid var(--border);
+      }
+
+      .feedback.visible {
+        display: block;
+      }
+
+      .feedback.catch {
+        background: var(--amber-bg);
+        border-color: #f59e0b;
+        color: #78350f;
+      }
+
+      .feedback.silent {
+        background: var(--sage-bg);
+        border-color: #86efac;
+        color: #14532d;
+      }
+
+      .feedback.error {
+        background: var(--danger-bg);
+        border-color: #fca5a5;
+        color: #7f1d1d;
+      }
+
+      details {
+        border-top: 1px solid var(--border);
+        padding-top: 10px;
+      }
+
+      summary {
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+        list-style: none;
+      }
+
+      summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .token-form {
+        margin-top: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .token-form input {
+        width: 100%;
+        padding: 7px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, monospace;
+        font-size: 11px;
+        background: var(--card);
+        color: var(--ink);
+      }
+
+      .hint {
+        margin: 0;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      code {
+        font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, monospace;
+        font-size: 11px;
+        background: var(--card);
+        padding: 1px 4px;
+        border-radius: 4px;
+        border: 1px solid var(--border);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="brand">
+          <h1>Tacitia</h1>
+          <span>Local Chrome Bridge · 127.0.0.1:4319</span>
+        </div>
+        <div class="status-pill" id="status-pill">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">Checking…</span>
+        </div>
+      </header>
+
+      <section class="card">
+        <div class="row">
+          <span class="label">Active Tab</span>
+          <span class="site-chip" id="site-chip">Detecting…</span>
+        </div>
+        <div class="metric" id="companion-metric">
+          Connects strictly to your local Tacitia daemon. Secrets are redacted in-browser first.
+        </div>
+        <button class="btn btn-primary" id="capture-btn" type="button">
+          Send This Session to Tacitia
+        </button>
+        <button class="btn btn-secondary" id="open-mirror-btn" type="button">
+          Open Morning Mirror
+        </button>
+      </section>
+
+      <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+
+      <details id="pairing-details">
+        <summary>Pairing Token (Least-Privilege Local Auth)</summary>
+        <div class="token-form">
+          <p class="hint">
+            Copy from Tacitia → <strong>Add &amp; Settings</strong> → <em>Local Chrome Bridge</em>,
+            or run <code>npm run tacitia -- bridge-token</code>.
+          </p>
+          <input
+            id="token-input"
+            type="password"
+            placeholder="Paste X-Tacitia-Bridge-Token"
+            autocomplete="off"
+          />
+          <button class="btn btn-secondary" id="save-token-btn" type="button">
+            Save Pairing Token
+          </button>
+        </div>
+      </details>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

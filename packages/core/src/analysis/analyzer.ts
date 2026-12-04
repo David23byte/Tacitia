@@ -12,13 +12,18 @@ import {
   detectProviderStatus,
   NoProviderConfiguredError,
 } from "./provider.js";
+import { normalizeConceptSlug } from "./taxonomy.js";
 import { detectBehavioralTransfer, type TransferMatch } from "./transfer.js";
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 export interface AnalyzeTranscriptOptions {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   existingConcepts?: ConceptRecord[];
   timeoutMs?: number;
+  retryBaseDelayMs?: number;
 }
 
 export interface AnalyzeTranscriptResult {
@@ -58,7 +63,8 @@ export async function analyzeTranscript(
   options: AnalyzeTranscriptOptions = {}
 ): Promise<AnalyzeTranscriptResult> {
   const restraint = evaluateRestraintGate(transcript);
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
 
   // Strictly gate transfer detection to human coding sessions (never subagents or non-coding logs)
   const isHumanCodingSession =
@@ -127,13 +133,15 @@ export async function analyzeTranscript(
   const payload = await callLlmForCausalCatch({
     provider: providerStatus.activeProvider,
     systemPrompt: CAUSAL_MIRROR_SYSTEM_PROMPT,
-    userPrompt: buildCausalMirrorUserPrompt(transcript, restraint),
+    userPrompt: buildCausalMirrorUserPrompt(transcript, restraint, options.existingConcepts ?? []),
     env: options.env,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
+    retryBaseDelayMs: options.retryBaseDelayMs,
   });
 
-  const catchId = `catch-${crypto.createHash("sha256").update(`${transcript.id}:${payload.conceptSlug}`).digest("hex").slice(0, 10)}`;
+  const normalizedSlug = normalizeConceptSlug(payload.conceptSlug);
+  const catchId = `catch-${crypto.createHash("sha256").update(`${transcript.id}:${normalizedSlug}`).digest("hex").slice(0, 10)}`;
   const microId = `mu-${catchId.slice(6)}`;
   const shuffled = shuffleChoicesDeterministically(
     payload.microUnit.choices,
@@ -141,10 +149,17 @@ export async function analyzeTranscript(
     catchId
   );
 
+  // Deterministically bind citedEditId ONLY to a verbatim local EditEvent (zero hallucinated diffs)
+  const matchedEdit =
+    payload.citedEditId && transcript.edits && transcript.edits.length > 0
+      ? transcript.edits.find((e) => e.id === payload.citedEditId)
+      : undefined;
+
   const causalCatch: CausalCatch = {
     id: catchId,
     sessionId: transcript.id,
     sessionTitle: transcript.title,
+    sessionSource: transcript.source,
     createdAt: now,
     skillCalibration: payload.skillCalibration,
     triggerWindow:
@@ -153,10 +168,16 @@ export async function analyzeTranscript(
     aiBehavior: payload.aiBehavior,
     isAiComplicity: payload.isAiComplicity,
     evidenceExcerpt: payload.evidenceExcerpt,
-    conceptSlug: payload.conceptSlug,
+    conceptSlug: normalizedSlug,
     conceptName: payload.conceptName,
     conceptCategory: payload.conceptCategory,
     conceptSummary: payload.conceptSummary,
+    citedEdit: matchedEdit,
+    filesTouched: matchedEdit ? transcript.filesTouched : undefined,
+    diffAnnotation: matchedEdit && payload.diffAnnotation ? payload.diffAnnotation : undefined,
+    realityCheck: payload.realityCheck,
+    diffExpiresAt: matchedEdit ? new Date(nowMs + SEVEN_DAYS_MS).toISOString() : undefined,
+    excerptExpiresAt: new Date(nowMs + FOURTEEN_DAYS_MS).toISOString(),
     microUnit: {
       id: microId,
       kind: payload.microUnit.kind,

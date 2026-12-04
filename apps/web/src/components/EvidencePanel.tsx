@@ -151,17 +151,22 @@ export function EvidencePanel({ state, onUpdateConceptStatus }: EvidencePanelPro
 
           <div className="trail-col">
             <div className="trail-col-header">
-              <span className="trail-col-title">Active Rules</span>
+              <span className="trail-col-title">Active Guardrails</span>
               <span className="trail-count">{pinned.length}</span>
             </div>
             {pinned.length === 0 ? (
               <p className="mirror-session-ref">
-                Pin a rule from Today&apos;s Mirror when you want to keep it nearby while building.
+                Save a rule from Today&apos;s Mirror to keep it in your Field Guide or paste into CLAUDE.md.
               </p>
             ) : (
               pinned.map((c) => (
                 <div key={c.slug} className="concept-item">
-                  <h3 className="concept-item-name">{c.name}</h3>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "4px" }}>
+                    <h3 className="concept-item-name" style={{ margin: 0 }}>{c.name}</h3>
+                    {c.scaffoldExported && (
+                      <span className="tag tag-sage">Guarded (CLAUDE.md)</span>
+                    )}
+                  </div>
                   <p className="concept-item-summary">{c.pinnableRule}</p>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <button
@@ -174,7 +179,7 @@ export function EvidencePanel({ state, onUpdateConceptStatus }: EvidencePanelPro
                       className="btn btn-ghost"
                       onClick={() => onUpdateConceptStatus(c.slug, "encountered")}
                     >
-                      Unpin
+                      Retire Rule
                     </button>
                   </div>
                 </div>
@@ -189,7 +194,7 @@ export function EvidencePanel({ state, onUpdateConceptStatus }: EvidencePanelPro
             </div>
             {internalized.length === 0 ? (
               <p className="mirror-session-ref">
-                Concepts graduate here automatically when Tacitia observes you applying them cleanly in later sessions.
+                Mark a rule Internalized once you apply it naturally without scaffolding.
               </p>
             ) : (
               internalized.map((c) => (
@@ -208,41 +213,39 @@ export function EvidencePanel({ state, onUpdateConceptStatus }: EvidencePanelPro
         </div>
       </section>
 
-      <section className="evidence-two-col">
-        <div className="panel-surface">
-          <h2 className="section-heading">Rework Trajectory</h2>
-          <p className="section-desc">
-            Average corrective rework turns per multi-turn coding session. Lower means clearer upfront constraints and faster convergence.
-          </p>
-          <ReworkTrajectoryChart points={state.reworkTrend} />
-        </div>
-
-        <div className="panel-surface">
-          <h2 className="section-heading">Retired Friction Patterns</h2>
-          <p className="section-desc">
-            Recurring blind spots fading from your recent transcripts.
-          </p>
-          {state.retiredPatterns.length === 0 ? (
-            <p className="mirror-session-ref">
-              Ingest transcripts over multiple weeks to track retiring patterns.
+      {(state.reworkTrend.length > 0 || state.retiredPatterns.length > 0) && (
+        <section className="evidence-two-col">
+          <div className="panel-surface">
+            <h2 className="section-heading">Rework Trajectory</h2>
+            <p className="section-desc">
+              Average corrective rework turns per multi-turn coding session. Lower means clearer upfront constraints and faster convergence.
             </p>
-          ) : (
-            state.retiredPatterns.map((p) => (
-              <div key={p.id} className="retired-row">
-                <div>
-                  <div style={{ fontSize: "14px", fontWeight: 500 }}>{p.name}</div>
-                  <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>
-                    {p.statusNote}
+            <ReworkTrajectoryChart points={state.reworkTrend} />
+          </div>
+
+          {state.retiredPatterns.length > 0 && (
+            <div className="panel-surface">
+              <h2 className="section-heading">Retired Friction Patterns</h2>
+              <p className="section-desc">
+                Recurring blind spots fading from your recent transcripts.
+              </p>
+              {state.retiredPatterns.map((p) => (
+                <div key={p.id} className="retired-row">
+                  <div>
+                    <div style={{ fontSize: "14px", fontWeight: 500 }}>{p.name}</div>
+                    <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>
+                      {p.statusNote}
+                    </div>
                   </div>
+                  <span className="tag tag-sage" style={{ flexShrink: 0 }}>
+                    {p.earlierCount} → {p.recentCount}
+                  </span>
                 </div>
-                <span className="tag tag-sage" style={{ flexShrink: 0 }}>
-                  {p.earlierCount} → {p.recentCount}
-                </span>
-              </div>
-            ))
+              ))}
+            </div>
           )}
-        </div>
-      </section>
+        </section>
+      )}
 
       {state.thenNowReplays.length > 0 && (
         <section className="evidence-section">

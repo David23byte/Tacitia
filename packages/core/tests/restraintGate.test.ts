@@ -61,15 +61,25 @@ describe("evaluateRestraintGate", () => {
     expect(res.suggestedTrigger).toBe("morning_mirror");
   });
 
-  it("authorizes analysis on prompt-myth + rework loops and uncritical default acceptance", () => {
+  it("does not false-fire on a standalone terse approval during a smooth session", () => {
     const t = makeTranscript([
-      { role: "user", content: "Build a website design with React." },
+      { role: "user", content: "Add a schema column for billing in Postgres." },
       {
         role: "assistant",
-        content: "Two options: Option A uses route-local architecture (recommended). Want me to just do A?",
+        content: "Two options: Option A adds a column on users (recommended). Want me to just do A?",
       },
-      { role: "user", content: "Yes" },
-      { role: "assistant", content: "Built option A." },
+      { role: "user", content: "ok" },
+      { role: "assistant", content: "Done and all unit tests pass." },
+    ]);
+    const res = evaluateRestraintGate(t);
+    expect(res.verdict).toBe("silent_smooth");
+    expect(res.signals.defaultAcceptanceSignals).toBe(0);
+  });
+
+  it("authorizes analysis on prompt-myth + rework loops", () => {
+    const t = makeTranscript([
+      { role: "user", content: "Build a website design with React." },
+      { role: "assistant", content: "Built initial draft." },
       {
         role: "user",
         content:
@@ -79,7 +89,6 @@ describe("evaluateRestraintGate", () => {
     const res = evaluateRestraintGate(t);
     expect(res.verdict).toBe("analyze");
     expect(res.signals.promptMythSignals).toBe(1);
-    expect(res.signals.defaultAcceptanceSignals).toBe(1);
     expect(res.signals.reworkCount).toBeGreaterThanOrEqual(1);
   });
 });

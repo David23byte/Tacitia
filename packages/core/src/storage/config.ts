@@ -12,6 +12,8 @@ export const LocalProviderConfigSchema = z.object({
   anthropicBaseUrl: z.string().optional(),
   openaiBaseUrl: z.string().optional(),
   geminiBaseUrl: z.string().optional(),
+  /** Least-privilege token scoped exclusively to Local Chrome Bridge ingest/status endpoints. */
+  bridgeToken: z.string().optional(),
 });
 
 export type LocalProviderConfig = z.infer<typeof LocalProviderConfigSchema>;
@@ -71,6 +73,24 @@ export function saveLocalProviderConfig(
     // Windows chmod no-op
   }
   return validated;
+}
+
+export function getOrCreateBridgeToken(
+  configPath: string = getDefaultTacitiaConfigPath()
+): string {
+  const current = loadLocalProviderConfig(configPath);
+  if (current.bridgeToken && current.bridgeToken.length >= 16) {
+    return current.bridgeToken;
+  }
+  return rotateBridgeToken(configPath);
+}
+
+export function rotateBridgeToken(
+  configPath: string = getDefaultTacitiaConfigPath()
+): string {
+  const token = `tac_bridge_${crypto.randomBytes(18).toString("hex")}`;
+  saveLocalProviderConfig({ bridgeToken: token }, configPath);
+  return token;
 }
 
 /**

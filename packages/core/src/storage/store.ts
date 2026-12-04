@@ -27,7 +27,7 @@ export class CorruptStateError extends Error {
 }
 
 export interface TacitiaStore {
-  getState(): TacitiaState;
+  getState(nowMs?: number): TacitiaState;
   withLock<T>(fn: () => Promise<T> | T): Promise<T>;
   recordAnalysis(params: {
     session: SessionRecord;
@@ -37,13 +37,61 @@ export interface TacitiaStore {
   }): TacitiaState;
   hasUnchangedWatermark(filePath: string, mtimeMs: number, contentHash: string): boolean;
   answerMicroUnit(microUnitId: string, selectedIndex: number): TacitiaState;
+  markUncertainReveal(microUnitId: string): TacitiaState;
   setConceptStatus(
     slug: string,
     status: ConceptRecord["status"],
     evidence?: string
   ): TacitiaState;
+  markScaffoldExported(slug: string): TacitiaState;
   dismissCatch(catchId: string): TacitiaState;
   clearToPersonal(): TacitiaState;
+}
+
+const CORRUPT_BACKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Purges expired raw diff bodies (7-day TTL) and verbatim excerpts (14-day TTL)
+ * while retaining concept metadata, filePath, and diffAnnotation.
+ */
+export function purgeExpiredEphemeralData(state: TacitiaState, nowMs = Date.now()): {
+  state: TacitiaState;
+  changed: boolean;
+} {
+  let changed = false;
+  const catches = state.catches.map((c) => {
+    let next = c;
+    if (
+      c.citedEdit &&
+      c.diffExpiresAt &&
+      Date.parse(c.diffExpiresAt) <= nowMs &&
+      (c.citedEdit.oldSnippet !== "" || c.citedEdit.newSnippet !== "")
+    ) {
+      changed = true;
+      next = {
+        ...next,
+        citedEdit: {
+          ...c.citedEdit,
+          oldSnippet: "",
+          newSnippet: "",
+        },
+      };
+    }
+    if (
+      c.excerptExpiresAt &&
+      Date.parse(c.excerptExpiresAt) <= nowMs &&
+      c.evidenceExcerpt !== "[excerpt expired after 14-day privacy TTL]"
+    ) {
+      changed = true;
+      next = {
+        ...next,
+        evidenceExcerpt: "[excerpt expired after 14-day privacy TTL]",
+      };
+    }
+    return next;
+  });
+
+  return changed ? { state: { ...state, catches }, changed: true } : { state, changed: false };
 }
 
 /**
@@ -80,13 +128,37 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
     }
   }
 
-  private writeAtomic(state: TacitiaState): TacitiaState {
+  private pruneStaleCorruptBackups(nowMs = Date.now()) {
+    const dir = path.dirname(this.filePath);
+    const prefix = `${path.basename(this.filePath)}.corrupt.`;
+    if (!fs.existsSync(dir)) return;
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.startsWith(prefix)) continue;
+        const full = path.join(dir, name);
+        try {
+          const stat = fs.statSync(full);
+          if (nowMs - stat.mtimeMs > CORRUPT_BACKUP_TTL_MS) {
+            fs.unlinkSync(full);
+          }
+        } catch {
+          // Ignore individual stat/unlink races
+        }
+      }
+    } catch {
+      // Ignore directory read failures
+    }
+  }
+
+  private writeAtomic(state: TacitiaState, nowMs = Date.now()): TacitiaState {
+    const purged = purgeExpiredEphemeralData(state, nowMs).state;
     const validated = TacitiaStateSchema.parse({
-      ...state,
+      ...purged,
       mode: "personal",
-      updatedAt: new Date().toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
     });
     this.ensureParentDir();
+    this.pruneStaleCorruptBackups(nowMs);
     const tmp = `${this.filePath}.${crypto.randomUUID()}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(validated, null, 2), {
       encoding: "utf-8",
@@ -101,15 +173,21 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
     return validated;
   }
 
-  getState(): TacitiaState {
+  getState(nowMs = Date.now()): TacitiaState {
+    this.pruneStaleCorruptBackups(nowMs);
     if (!fs.existsSync(this.filePath)) {
-      return this.writeAtomic(createEmptyPersonalState());
+      return this.writeAtomic(createEmptyPersonalState(), nowMs);
     }
     try {
       const raw = fs.readFileSync(this.filePath, "utf-8");
-      return TacitiaStateSchema.parse(JSON.parse(raw));
+      const parsed = TacitiaStateSchema.parse(JSON.parse(raw));
+      const { state: purged, changed } = purgeExpiredEphemeralData(parsed, nowMs);
+      if (changed) {
+        return this.writeAtomic(purged, nowMs);
+      }
+      return purged;
     } catch (err) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const stamp = new Date(nowMs).toISOString().replace(/[:.]/g, "-");
       const quarantinePath = `${this.filePath}.corrupt.${stamp}`;
       try {
         fs.renameSync(this.filePath, quarantinePath);
@@ -180,6 +258,8 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
           encounterCount: 1,
           firstEncounteredAt: now,
           lastSeenAt: now,
+          scaffoldExported: false,
+          correctPredictions: 0,
           sourceSessionIds: [c.sessionId],
         });
       }
@@ -232,14 +312,47 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
   answerMicroUnit(microUnitId: string, selectedIndex: number): TacitiaState {
     const state = this.getState();
     const now = new Date().toISOString();
+    let hitConceptSlug: string | null = null;
+
     const catches = state.catches.map((c) => {
       if (c.microUnit.id !== microUnitId) return c;
+      const wasUnanswered = c.microUnit.answeredIndex === undefined;
+      if (wasUnanswered && selectedIndex === c.microUnit.correctIndex) {
+        hitConceptSlug = c.conceptSlug;
+      }
       return {
         ...c,
         microUnit: {
           ...c.microUnit,
           answeredIndex: selectedIndex,
           answeredAt: now,
+          uncertainRevealed: false,
+        },
+      };
+    });
+
+    const concepts = hitConceptSlug
+      ? state.concepts.map((item) =>
+          item.slug === hitConceptSlug
+            ? { ...item, correctPredictions: (item.correctPredictions ?? 0) + 1 }
+            : item
+        )
+      : state.concepts;
+
+    return this.writeAtomic({ ...state, catches, concepts });
+  }
+
+  markUncertainReveal(microUnitId: string): TacitiaState {
+    const state = this.getState();
+    const now = new Date().toISOString();
+    const catches = state.catches.map((c) => {
+      if (c.microUnit.id !== microUnitId) return c;
+      return {
+        ...c,
+        microUnit: {
+          ...c.microUnit,
+          uncertainRevealed: true,
+          answeredAt: c.microUnit.answeredAt ?? now,
         },
       };
     });
@@ -265,6 +378,24 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
           status === "internalized"
             ? evidence || c.internalizationEvidence || "Archived/graduated manually by user."
             : c.internalizationEvidence,
+      };
+    });
+    return this.writeAtomic({ ...state, concepts });
+  }
+
+  markScaffoldExported(slug: string): TacitiaState {
+    const state = this.getState();
+    const now = new Date().toISOString();
+    const concepts: ConceptRecord[] = state.concepts.map((c) => {
+      if (c.slug !== slug) return c;
+      const nextStatus: ConceptRecord["status"] =
+        c.status === "internalized" ? "internalized" : "pinned";
+      return {
+        ...c,
+        status: nextStatus,
+        pinnedAt: c.pinnedAt ?? now,
+        scaffoldExported: true,
+        lastSeenAt: now,
       };
     });
     return this.writeAtomic({ ...state, concepts });

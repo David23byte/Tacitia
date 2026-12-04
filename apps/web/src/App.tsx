@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConceptRecord, ProviderStatus, TacitiaState } from "@tacitia/core";
 import { api } from "./api";
 import { EvidencePanel } from "./components/EvidencePanel";
@@ -7,7 +7,7 @@ import { MirrorCard } from "./components/MirrorCard";
 import { PinDrawer } from "./components/PinDrawer";
 import { RestraintLog } from "./components/RestraintLog";
 
-type ActiveTab = "mirror" | "evidence" | "ingest";
+type ActiveTab = "mirror" | "field_guide" | "ingest";
 type ViewScope = "demo" | "personal";
 
 interface ToastMessage {
@@ -29,6 +29,7 @@ export function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [fatalError, setFatalError] = useState<string | null>(null);
+  const autoScannedRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -53,6 +54,29 @@ export function App() {
       });
   }, []);
 
+  // Quiet, watermarked auto-scan on personal mode open when an LLM provider is configured
+  useEffect(() => {
+    if (viewScope !== "personal" || !provider.activeProvider || autoScannedRef.current) return;
+    autoScannedRef.current = true;
+    api
+      .scanLocalSessions()
+      .then((res) => {
+        if (res.scannedCount > 0) {
+          setPersonalState(res.personalState);
+          const newCatches = res.results.filter((r) => r.status === "analyzed").length;
+          if (newCatches > 0) {
+            setToast({
+              kind: "success",
+              text: `Auto-scanned local Claude Code / Codex logs: ${newCatches} new catch${newCatches === 1 ? "" : "es"}.`,
+            });
+          }
+        }
+      })
+      .catch(() => {
+        // Silent background scan failure — user can still scan manually in Settings
+      });
+  }, [viewScope, provider.activeProvider]);
+
   if (fatalError) {
     return (
       <div className="main-container">
@@ -76,9 +100,7 @@ export function App() {
     (s) => s.restraint.verdict !== "analyze"
   );
   const pinnedConcepts = activeState.concepts.filter((c) => c.status === "pinned");
-  const internalizedCount = activeState.concepts.filter(
-    (c) => c.status === "internalized"
-  ).length;
+  const fieldGuideCount = activeState.concepts.length;
   const conceptMap = new Map(activeState.concepts.map((c) => [c.slug, c]));
 
   const applyScopedUpdate = (res: {
@@ -92,6 +114,20 @@ export function App() {
   const handleAnswer = async (microUnitId: string, selectedIndex: number) => {
     const res = await api.answerMicroUnit(microUnitId, selectedIndex, viewScope);
     applyScopedUpdate(res);
+  };
+
+  const handleUncertainReveal = async (microUnitId: string) => {
+    const res = await api.markUncertainReveal(microUnitId, viewScope);
+    applyScopedUpdate(res);
+  };
+
+  const handleSaveRule = async (slug: string, _ruleText: string) => {
+    const res = await api.exportConceptRule(slug, viewScope);
+    applyScopedUpdate(res);
+    setToast({
+      kind: "success",
+      text: "Saved to Field Guide and copied for CLAUDE.md / .cursorrules.",
+    });
   };
 
   const handleConceptStatus = async (slug: string, status: ConceptRecord["status"]) => {
@@ -119,31 +155,24 @@ export function App() {
               className={`nav-tab ${tab === "mirror" ? "active" : ""}`}
               onClick={() => setTab("mirror")}
             >
-              Morning Mirror ({activeCatches.length})
+              Mirror ({activeCatches.length})
             </button>
             <button
-              id="tab-evidence"
-              className={`nav-tab ${tab === "evidence" ? "active" : ""}`}
-              onClick={() => setTab("evidence")}
+              id="tab-field-guide"
+              className={`nav-tab ${tab === "field_guide" ? "active" : ""}`}
+              onClick={() => setTab("field_guide")}
             >
-              Evidence ({internalizedCount})
-            </button>
-            <button
-              id="tab-ingest"
-              className={`nav-tab ${tab === "ingest" ? "active" : ""}`}
-              onClick={() => setTab("ingest")}
-            >
-              Add Transcript
+              Field Guide ({fieldGuideCount})
             </button>
           </nav>
 
           <div className="topbar-actions">
             <button
-              id="open-pins-btn"
-              className={`btn ${pinnedConcepts.length > 0 ? "btn-pin-active" : ""}`}
-              onClick={() => setPinDrawerOpen(true)}
+              id="tab-ingest"
+              className={`btn ${tab === "ingest" ? "btn-pin-active" : ""}`}
+              onClick={() => setTab(tab === "ingest" ? "mirror" : "ingest")}
             >
-              Active Rules ({pinnedConcepts.length})
+              Add &amp; Settings
             </button>
             <button
               id="theme-toggle-btn"
@@ -214,7 +243,7 @@ export function App() {
                     if (personalState.sessions.length === 0) setTab("ingest");
                   }}
                 >
-                  Replay Demo · Use My Own Sessions
+                  Replay Demo · Use My Logs
                 </button>
               ) : (
                 <button
@@ -222,7 +251,7 @@ export function App() {
                   className="btn"
                   onClick={() => setViewScope("demo")}
                 >
-                  Personal · View Replay Demo
+                  My Logs · View Replay Demo
                 </button>
               )}
             </div>
@@ -231,12 +260,12 @@ export function App() {
           <section className="page-header">
             <div>
               <h1 className="page-title">
-                {tab === "evidence" ? "Evidence of Improvement" : "Add a Transcript"}
+                {tab === "field_guide" ? "Field Guide" : "Add Transcript & Settings"}
               </h1>
               <p className="page-subtitle">
-                {tab === "evidence"
-                  ? "Observable proof that your language and engineering leverage are compounding — tracked through internalization and falling rework, never letter grades."
-                  : "Analyze your own AI building and coding sessions locally with automatic secret redaction and strict restraint filtering."}
+                {tab === "field_guide"
+                  ? "Starts empty and grows only from real session friction — active guardrails, internalized concepts, and rework trajectory without letter grades."
+                  : "Analyze your Claude Code, Codex, Claude.ai, or ChatGPT sessions privately on your computer with automatic secret redaction."}
               </p>
             </div>
           </section>
@@ -253,10 +282,10 @@ export function App() {
                   className="section-desc"
                   style={{ maxWidth: "460px", margin: "8px auto 18px" }}
                 >
-                  Add a messy Claude or ChatGPT transcript to run Tacitia&apos;s Restraint Gate and Causal Mirror.
+                  Scan local Claude Code / Codex logs or paste a Claude.ai chat to run Tacitia&apos;s Restraint Gate and Causal Mirror.
                 </p>
                 <button className="btn btn-primary" onClick={() => setTab("ingest")}>
-                  Add Transcript
+                  Add Transcript or Scan Local Logs
                 </button>
               </div>
             ) : (
@@ -267,7 +296,8 @@ export function App() {
                     item={item}
                     concept={conceptMap.get(item.conceptSlug)}
                     onAnswer={handleAnswer}
-                    onTogglePin={handleConceptStatus}
+                    onUncertainReveal={handleUncertainReveal}
+                    onSaveRule={handleSaveRule}
                     onDismiss={handleDismiss}
                   />
                 ))}
@@ -278,7 +308,7 @@ export function App() {
           </>
         )}
 
-        {tab === "evidence" && (
+        {tab === "field_guide" && (
           <EvidencePanel
             state={activeState}
             onUpdateConceptStatus={handleConceptStatus}

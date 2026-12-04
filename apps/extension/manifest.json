@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Tacitia Local Bridge",
+  "version": "1.2.0",
+  "description": "1-click local-only capture from Claude.ai, ChatGPT, and Replit to your Tacitia Morning Mirror on 127.0.0.1:4319. Zero cloud servers.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:4319/*"
+  ],
+  "action": {
+    "default_title": "Tacitia Local Bridge",
+    "default_popup": "popup.html"
+  }
+}

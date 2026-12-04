@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const TranscriptSourceSchema = z.enum([
   "claude_code_jsonl",
+  "codex_jsonl",
   "claude_ai_markdown",
   "claude_ai_json",
   "tca_jsonl",
@@ -19,6 +20,22 @@ export const TurnSchema = z.object({
 });
 export type Turn = z.infer<typeof TurnSchema>;
 
+export const EditEventSchema = z.object({
+  id: z.string().min(1),
+  turnIndex: z.number().int().nonnegative(),
+  filePath: z.string().min(1),
+  toolName: z.string().min(1).default("Edit"),
+  oldSnippet: z.string(),
+  newSnippet: z.string(),
+});
+export type EditEvent = z.infer<typeof EditEventSchema>;
+
+export const FileTouchSummarySchema = z.object({
+  filePath: z.string().min(1),
+  editCount: z.number().int().nonnegative(),
+});
+export type FileTouchSummary = z.infer<typeof FileTouchSummarySchema>;
+
 export const NormalizedTranscriptSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
@@ -27,6 +44,9 @@ export const NormalizedTranscriptSchema = z.object({
   model: z.string().optional(),
   createdAt: z.string(),
   turns: z.array(TurnSchema),
+  /** Deterministically extracted, secret-redacted file edits (kept off-LLM; cited by ID). */
+  edits: z.array(EditEventSchema).optional(),
+  filesTouched: z.array(FileTouchSummarySchema).optional(),
   /**
    * Present when raw unlabeled Claude.ai/web text was pasted without explicit
    * speaker headers; analyzed in a single pass by a configured LLM.
@@ -101,6 +121,7 @@ export const MicroUnitSchema = z
     pinnableRule: z.string(),
     answeredIndex: z.number().int().nonnegative().optional(),
     answeredAt: z.string().optional(),
+    uncertainRevealed: z.boolean().optional(),
   })
   .refine((m) => m.correctIndex < m.choices.length, {
     message: "correctIndex must be within choices bounds",
@@ -120,6 +141,7 @@ export const CausalCatchSchema = z.object({
   id: z.string(),
   sessionId: z.string(),
   sessionTitle: z.string(),
+  sessionSource: TranscriptSourceSchema.optional(),
   createdAt: z.string(),
   skillCalibration: z.enum(["novice_builder", "active_builder_mid", "senior_staff"]),
   triggerWindow: z.enum([
@@ -137,6 +159,18 @@ export const CausalCatchSchema = z.object({
   conceptCategory: ConceptCategorySchema,
   conceptSummary: z.string(),
   leverageQuestion: z.string().optional(),
+  /** Verbatim deterministically extracted diff hunk (never LLM-synthesized). */
+  citedEdit: EditEventSchema.optional(),
+  /** File-touch strip for unspoiled PRIMM prediction before diff reveal. */
+  filesTouched: z.array(FileTouchSummarySchema).optional(),
+  /** Concise <=2-clause plain-English inline gloss for the cited diff. */
+  diffAnnotation: z.string().optional(),
+  /** Source-matched 10-second empirical reality check. */
+  realityCheck: z.string().optional(),
+  /** 7-day ephemeral TTL timestamp after which raw oldSnippet/newSnippet are purged. */
+  diffExpiresAt: z.string().optional(),
+  /** 14-day ephemeral TTL timestamp after which verbatim evidenceExcerpt is purged. */
+  excerptExpiresAt: z.string().optional(),
   microUnit: MicroUnitSchema,
   dismissed: z.boolean().default(false),
 });
@@ -162,6 +196,10 @@ export const ConceptRecordSchema = z.object({
   pinnedAt: z.string().optional(),
   internalizedAt: z.string().optional(),
   internalizationEvidence: z.string().optional(),
+  /** True when exported/copied to CLAUDE.md or .cursorrules (distinguishes Guarded from Internalized). */
+  scaffoldExported: z.boolean().optional(),
+  /** Tracks correct predictions to silently fade inline `// ←` diff glosses after >=2 hits. */
+  correctPredictions: z.number().int().nonnegative().optional(),
   sourceSessionIds: z.array(z.string()),
 });
 export type ConceptRecord = z.infer<typeof ConceptRecordSchema>;

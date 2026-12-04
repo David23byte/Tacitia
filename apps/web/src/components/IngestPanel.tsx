@@ -58,9 +58,12 @@ export function IngestPanel({
   const [busy, setBusy] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [devSetupOpen, setDevSetupOpen] = useState(false);
+  const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [bridgeToken, setBridgeToken] = useState<string | null>(null);
+  const [copiedBridge, setCopiedBridge] = useState(false);
   const [localFiles, setLocalFiles] = useState<LocalSessionFile[]>([]);
 
-  // In-app provider settings (saved locally to ~/.tacitia/config.json with 0600 perms)
+  // In-app provider settings (saved privately on the user's computer)
   const [selectedProvider, setSelectedProvider] = useState<"anthropic" | "openai" | "gemini">(
     provider.activeProvider || "gemini"
   );
@@ -75,6 +78,34 @@ export function IngestPanel({
       .then((res) => setLocalFiles(res.sessions))
       .catch(() => setLocalFiles([]));
   }, [devSetupOpen]);
+
+  useEffect(() => {
+    if (!bridgeOpen || bridgeToken) return;
+    api
+      .getBridgeToken()
+      .then((res) => setBridgeToken(res.bridgeToken))
+      .catch(() => setBridgeToken(null));
+  }, [bridgeOpen, bridgeToken]);
+
+  const handleCopyBridgeToken = async () => {
+    if (!bridgeToken) return;
+    try {
+      await navigator.clipboard.writeText(bridgeToken);
+      setCopiedBridge(true);
+      setTimeout(() => setCopiedBridge(false), 2000);
+    } catch {
+      // Clipboard fallback
+    }
+  };
+
+  const handleRotateBridgeToken = async () => {
+    try {
+      const res = await api.rotateBridgeToken();
+      setBridgeToken(res.bridgeToken);
+    } catch (err) {
+      setInlineError(err instanceof Error ? err.message : "Failed to rotate bridge token.");
+    }
+  };
 
   const handleFilePick = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -147,7 +178,7 @@ export function IngestPanel({
       setBaseUrlInput("");
       onProviderUpdated(
         res.provider,
-        `Saved ${selectedProvider} settings locally (~/.tacitia/config.json, 0600 permissions).`
+        `Saved ${selectedProvider} settings privately on your computer.`
       );
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : "Failed to save provider settings.");
@@ -250,7 +281,7 @@ export function IngestPanel({
             </select>
 
             <label className="field-label" htmlFor="provider-api-key">
-              API Key (saved locally with 0600 permissions)
+              API Key (stored privately on your computer)
             </label>
             <input
               id="provider-api-key"
@@ -262,7 +293,7 @@ export function IngestPanel({
             />
 
             <label className="field-label" htmlFor="provider-base-url">
-              Custom Gateway / Base URL (optional — e.g. corporate ZDR or Ollama)
+              Custom Gateway URL (optional)
             </label>
             <input
               id="provider-base-url"
@@ -286,6 +317,49 @@ export function IngestPanel({
 
         <div className="panel-surface">
           <button
+            id="bridge-setup-toggle"
+            className="restraint-toggle"
+            onClick={() => setBridgeOpen((v) => !v)}
+            aria-expanded={bridgeOpen}
+          >
+            <div>
+              <h2 className="section-heading" style={{ fontSize: "17px", margin: 0 }}>
+                Local Chrome Bridge (Claude.ai, ChatGPT, Replit)
+              </h2>
+              <p className="mirror-session-ref" style={{ margin: "2px 0 0 0" }}>
+                1-click browser capture straight to localhost — zero cloud servers
+              </p>
+            </div>
+            <span className="btn btn-ghost">{bridgeOpen ? "Hide" : "Open"}</span>
+          </button>
+
+          {bridgeOpen && (
+            <div style={{ marginTop: "14px", fontSize: "13px", color: "var(--ink-secondary)" }}>
+              <p style={{ marginTop: 0 }}>
+                Load <code>apps/extension</code> unpacked in Chrome/Arc (<code>chrome://extensions</code> → Developer mode → Load unpacked) and paste this ingest-only pairing token once:
+              </p>
+              {bridgeToken && (
+                <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", marginBottom: "10px" }}>
+                  <code className="code-block" style={{ margin: 0, padding: "6px 10px", flex: "1 1 200px" }}>
+                    {bridgeToken}
+                  </code>
+                  <button className="btn" type="button" onClick={handleCopyBridgeToken}>
+                    {copiedBridge ? "Copied" : "Copy Token"}
+                  </button>
+                  <button className="btn btn-ghost" type="button" onClick={handleRotateBridgeToken}>
+                    Rotate
+                  </button>
+                </div>
+              )}
+              <p style={{ margin: 0, fontSize: "12px", color: "var(--ink-muted)" }}>
+                Least-privilege token: can send new chats to your local mirror and read unread count, but can never read past transcripts or modify settings.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="panel-surface">
+          <button
             id="dev-setup-toggle"
             className="restraint-toggle"
             onClick={() => setDevSetupOpen((v) => !v)}
@@ -293,10 +367,10 @@ export function IngestPanel({
           >
             <div>
               <h2 className="section-heading" style={{ fontSize: "17px", margin: 0 }}>
-                Developer / Claude Code Setup
+                Claude Code &amp; Codex Background Companion
               </h2>
               <p className="mirror-session-ref" style={{ margin: "2px 0 0 0" }}>
-                Scan local Claude Code logs or run CLI ingestion
+                Auto-scans local logs with verbatim diffs and quiet OS alerts
               </p>
             </div>
             <span className="btn btn-ghost">{devSetupOpen ? "Hide" : "Open"}</span>
@@ -305,7 +379,7 @@ export function IngestPanel({
           {devSetupOpen && (
             <div style={{ marginTop: "14px", fontSize: "13px", color: "var(--ink-secondary)" }}>
               <p style={{ marginTop: 0 }}>
-                Reads <code>~/.claude/projects/**/*.jsonl</code> read-only, skips automated subagents, and watermarks scanned files so unchanged sessions are never re-billed.
+                Reads <code>~/.claude/projects</code> and <code>~/.codex/sessions</code> read-only, extracts verbatim edits, skips automated subagents, and watermarks scanned files.
               </p>
               {localFiles.length > 0 ? (
                 <div style={{ marginBottom: "14px" }}>
@@ -318,19 +392,19 @@ export function IngestPanel({
                     disabled={busy}
                     onClick={handleScanLocal}
                   >
-                    Scan Unchanged-Skipped Recent Logs
+                    Scan New Local Sessions
                   </button>
                 </div>
               ) : (
                 <p style={{ color: "var(--ink-muted)" }}>
-                  No Claude Code session logs found in <code>~/.claude/projects</code> on this machine.
+                  No local session logs found yet in <code>~/.claude/projects</code> or <code>~/.codex/sessions</code>.
                 </p>
               )}
 
               <p style={{ margin: "12px 0 4px 0", fontWeight: 500, color: "var(--ink-primary)" }}>
-                CLI commands (shared store at <code>~/.tacitia/state.json</code>):
+                Single-process companion &amp; login autostart:
               </p>
-              <pre className="code-block">{`npm run tacitia -- scan 10\nnpm run tacitia -- ingest /path/to/session.jsonl`}</pre>
+              <pre className="code-block">{`npm run companion\nnpm run tacitia -- autostart --install\nnpm run tacitia -- morning`}</pre>
             </div>
           )}
         </div>

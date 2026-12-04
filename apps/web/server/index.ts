@@ -1,22 +1,30 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import {
   analyzeTranscript,
   CorruptStateError,
   createDemoReplayState,
   detectProviderStatus,
-  discoverClaudeCodeSessions,
+  discoverLocalSessions,
+  getDefaultClaudeProjectsDir,
+  getDefaultCodexSessionsDir,
   getDefaultTacitiaConfigPath,
   getDefaultTacitiaStorePath,
+  getOrCreateBridgeToken,
   ingestRawContent,
-  loadClaudeCodeSessionFile,
+  loadLocalSessionFile,
   LocalJsonTacitiaStore,
   ProviderAuthError,
   ProviderResponseError,
   ProviderTimeoutError,
   resolveEffectiveProviderEnv,
+  rotateBridgeToken,
+  runCompanionScanCycle,
   saveLocalProviderConfig,
+  sendQuietOsNotification,
   type ConceptRecord,
   type TacitiaState,
 } from "@tacitia/core";
@@ -28,6 +36,10 @@ export interface CreateTacitiaAppOptions {
   allowedOrigins?: string[];
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
+  claudeDir?: string;
+  codexDir?: string;
+  staticDistDir?: string;
+  daemonIntervalMs?: number;
 }
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -35,7 +47,22 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1:5173",
   "http://localhost:4173",
   "http://127.0.0.1:4173",
+  "http://localhost:4319",
+  "http://127.0.0.1:4319",
 ];
+
+const BRIDGE_ALLOWED_PATHS = new Set(["/companion/status", "/ingest/upload"]);
+
+function safeTokenEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function isChromeExtensionOrigin(origin: string): boolean {
+  return /^chrome-extension:\/\/[a-z]{32}$/i.test(origin);
+}
 
 export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
   const storePath = options.storePath || getDefaultTacitiaStorePath();
@@ -50,24 +77,41 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
   const personalStore = new LocalJsonTacitiaStore(storePath);
   // Isolated in-memory Demo Replay state — never mutates personal state.json
   let demoState: TacitiaState = createDemoReplayState();
+  let lastDaemonScanAt: string | null = null;
+  let daemonActive = false;
 
   const getEffectiveEnv = () => resolveEffectiveProviderEnv(options.env ?? process.env, configPath);
+  const getCurrentBridgeToken = () => getOrCreateBridgeToken(configPath);
 
   const app = express();
   app.use(express.json({ limit: "8mb" }));
 
-  // Strict origin enforcement — block cross-origin browser requests
+  // Security headers (CSP + MIME sniff protection) & strict CORS origin allowlist
   app.use((req, res, next) => {
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+
     const origin = req.headers.origin;
     if (origin) {
-      if (!allowedOrigins.has(origin)) {
+      const apiSubPath = req.path.startsWith("/api") ? req.path.slice(4) : "";
+      const isAllowedBridgeCors =
+        isChromeExtensionOrigin(origin) && BRIDGE_ALLOWED_PATHS.has(apiSubPath);
+
+      if (!allowedOrigins.has(origin) && !isAllowedBridgeCors) {
         res.status(403).json({ error: "Origin not allowed by Tacitia local security policy." });
         return;
       }
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Tacitia-Token, Authorization");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, X-Tacitia-Token, X-Tacitia-Bridge-Token, Authorization"
+      );
     }
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -77,7 +121,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
   });
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, provider: detectProviderStatus(getEffectiveEnv()) });
+    res.json({ ok: true, provider: detectProviderStatus(getEffectiveEnv()), daemonActive });
   });
 
   // Same-origin / allowlisted local UI bootstrap for per-boot loopback token
@@ -87,26 +131,89 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
       res.status(403).json({ error: "Cross-site bootstrap denied." });
       return;
     }
+    const origin = req.headers.origin;
+    if (origin && !allowedOrigins.has(origin)) {
+      res.status(403).json({ error: "Bootstrap origin denied." });
+      return;
+    }
     res.json({ token: authToken });
   });
 
-  // Require per-boot loopback token for all data & mutation endpoints
+  // Require per-boot loopback token (full UI) OR least-privilege bridge token (ingest/status only)
   app.use("/api", (req, res, next) => {
     if (req.path === "/health" || req.path === "/bootstrap") {
       next();
       return;
     }
+
     const headerToken =
       (typeof req.headers["x-tacitia-token"] === "string" && req.headers["x-tacitia-token"]) ||
       (typeof req.headers.authorization === "string" &&
       req.headers.authorization.startsWith("Bearer ")
         ? req.headers.authorization.slice(7)
         : "");
-    if (!headerToken || headerToken !== authToken) {
-      res.status(401).json({ error: "Missing or invalid Tacitia loopback token." });
+
+    if (headerToken && safeTokenEquals(headerToken, authToken)) {
+      next();
       return;
     }
-    next();
+
+    const bridgeHeader =
+      typeof req.headers["x-tacitia-bridge-token"] === "string"
+        ? req.headers["x-tacitia-bridge-token"]
+        : "";
+    if (bridgeHeader) {
+      const expectedBridge = getCurrentBridgeToken();
+      if (!safeTokenEquals(bridgeHeader, expectedBridge)) {
+        res.status(401).json({ error: "Invalid Tacitia bridge pairing token." });
+        return;
+      }
+      if (!BRIDGE_ALLOWED_PATHS.has(req.path)) {
+        res.status(403).json({
+          error: "Bridge token is scoped strictly to session ingest and companion status.",
+        });
+        return;
+      }
+      next();
+      return;
+    }
+
+    res.status(401).json({ error: "Missing or invalid Tacitia loopback token." });
+  });
+
+  /** Minimal metadata endpoint for Chrome Bridge badge & future Menu-Bar tray wrappers. */
+  app.get("/api/companion/status", (_req, res) => {
+    try {
+      const state = personalStore.getState();
+      const unreadCatchCount = state.catches.filter(
+        (c) => !c.dismissed && c.microUnit.answeredIndex === undefined && !c.microUnit.uncertainRevealed
+      ).length;
+      const silentCount = state.sessions.filter((s) => s.restraint.verdict !== "analyze").length;
+      res.json({
+        ok: true,
+        unreadCatchCount,
+        totalCatches: state.catches.filter((c) => !c.dismissed).length,
+        totalSessions: state.sessions.length,
+        silentCount,
+        lastScanAt: lastDaemonScanAt,
+        daemonActive,
+        providerConfigured: Boolean(detectProviderStatus(getEffectiveEnv()).activeProvider),
+        watching: {
+          claudeDir: options.claudeDir ?? getDefaultClaudeProjectsDir(),
+          codexDir: options.codexDir ?? getDefaultCodexSessionsDir(),
+        },
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to inspect companion status." });
+    }
+  });
+
+  app.get("/api/settings/bridge", (_req, res) => {
+    res.json({ bridgeToken: getCurrentBridgeToken() });
+  });
+
+  app.post("/api/settings/bridge/rotate", (_req, res) => {
+    res.json({ bridgeToken: rotateBridgeToken(configPath) });
   });
 
   app.get("/api/state", (_req, res) => {
@@ -127,7 +234,11 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
   });
 
   app.get("/api/ingest/local-sessions", (_req, res) => {
-    const sessions = discoverClaudeCodeSessions(undefined, 25);
+    const sessions = discoverLocalSessions({
+      claudeDir: options.claudeDir,
+      codexDir: options.codexDir,
+      limit: 25,
+    });
     res.json({ sessions });
   });
 
@@ -167,7 +278,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
       if (transcripts.length === 0) {
         res.status(400).json({
           error:
-            "Could not extract a conversation. Add explicit User: / Claude: labels, or upload a Claude.ai conversations.json or Claude Code .jsonl file.",
+            "Could not extract a conversation. Add explicit User: / Claude: labels, or upload a Claude.ai conversations.json or Claude Code / Codex .jsonl file.",
         });
         return;
       }
@@ -175,7 +286,6 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
       const effectiveEnv = getEffectiveEnv();
       const providerStatus = detectProviderStatus(effectiveEnv);
 
-      // Unlabeled raw paste requires a configured LLM for accurate single-pass speaker & causal analysis
       if (
         transcripts.length === 1 &&
         transcripts[0].unlabeledRawText &&
@@ -199,6 +309,22 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
         });
         await personalStore.withLock(() => personalStore.recordAnalysis(result));
         results.push(result);
+      }
+
+      const isBridgeRequest = Boolean(req.headers["x-tacitia-bridge-token"]);
+      if (isBridgeRequest) {
+        // Least-privilege response: never return full personal history to the browser extension
+        res.json({
+          ingestedCount: results.length,
+          results: results.map((r) => ({
+            status: r.status,
+            notice: r.notice,
+            verdict: r.session.restraint.verdict,
+            conceptName: r.causalCatch?.conceptName ?? null,
+            redactedSecretCount: r.session.redactedSecretCount,
+          })),
+        });
+        return;
       }
 
       res.json({
@@ -231,11 +357,15 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
         filePaths?: string[];
         limit?: number;
       };
-      const discovered = discoverClaudeCodeSessions(undefined, limit ?? 8);
-      const allowedSet = new Set(discovered.map((d) => d.filePath));
+      const discovered = discoverLocalSessions({
+        claudeDir: options.claudeDir,
+        codexDir: options.codexDir,
+        limit: limit ?? 10,
+      });
+      const sourceByPath = new Map(discovered.map((d) => [d.filePath, d.source]));
       const targets =
         Array.isArray(filePaths) && filePaths.length > 0
-          ? filePaths.filter((fp) => allowedSet.has(fp))
+          ? filePaths.filter((fp) => sourceByPath.has(fp))
           : discovered.slice(0, 5).map((d) => d.filePath);
 
       const effectiveEnv = getEffectiveEnv();
@@ -252,7 +382,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
           continue;
         }
 
-        const transcript = loadClaudeCodeSessionFile(fp);
+        const transcript = loadLocalSessionFile(fp, sourceByPath.get(fp));
         const result = await analyzeTranscript(transcript, {
           env: effectiveEnv,
           fetchImpl: options.fetchImpl,
@@ -273,6 +403,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
         results.push(result);
       }
 
+      lastDaemonScanAt = new Date().toISOString();
       res.json({
         scannedCount: results.length,
         skippedUnchanged,
@@ -289,7 +420,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
         return;
       }
       res.status(500).json({
-        error: err instanceof Error ? err.message : "Failed to scan local Claude Code logs.",
+        error: err instanceof Error ? err.message : "Failed to scan local Claude Code & Codex logs.",
       });
     }
   });
@@ -305,11 +436,55 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
     }
     if (scope === "demo") {
       const now = new Date().toISOString();
+      let hitSlug: string | null = null;
+      const catches = demoState.catches.map((c) => {
+        if (c.microUnit.id !== req.params.id) return c;
+        if (c.microUnit.answeredIndex === undefined && selectedIndex === c.microUnit.correctIndex) {
+          hitSlug = c.conceptSlug;
+        }
+        return {
+          ...c,
+          microUnit: {
+            ...c.microUnit,
+            answeredIndex: selectedIndex,
+            answeredAt: now,
+            uncertainRevealed: false,
+          },
+        };
+      });
+      const concepts = hitSlug
+        ? demoState.concepts.map((item) =>
+            item.slug === hitSlug
+              ? { ...item, correctPredictions: (item.correctPredictions ?? 0) + 1 }
+              : item
+          )
+        : demoState.concepts;
+      demoState = { ...demoState, catches, concepts };
+      res.json({ demoState });
+      return;
+    }
+    const personalState = await personalStore.withLock(() =>
+      personalStore.answerMicroUnit(req.params.id, selectedIndex)
+    );
+    res.json({ personalState });
+  });
+
+  app.post("/api/micro-units/:id/uncertain", async (req, res) => {
+    const { scope } = (req.body || {}) as { scope?: "demo" | "personal" };
+    if (scope === "demo") {
+      const now = new Date().toISOString();
       demoState = {
         ...demoState,
         catches: demoState.catches.map((c) =>
           c.microUnit.id === req.params.id
-            ? { ...c, microUnit: { ...c.microUnit, answeredIndex: selectedIndex, answeredAt: now } }
+            ? {
+                ...c,
+                microUnit: {
+                  ...c.microUnit,
+                  uncertainRevealed: true,
+                  answeredAt: c.microUnit.answeredAt ?? now,
+                },
+              }
             : c
         ),
       };
@@ -317,7 +492,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
       return;
     }
     const personalState = await personalStore.withLock(() =>
-      personalStore.answerMicroUnit(req.params.id, selectedIndex)
+      personalStore.markUncertainReveal(req.params.id)
     );
     res.json({ personalState });
   });
@@ -357,6 +532,34 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
     res.json({ personalState });
   });
 
+  app.post("/api/concepts/:slug/export-rule", async (req, res) => {
+    const { scope } = (req.body || {}) as { scope?: "demo" | "personal" };
+    if (scope === "demo") {
+      const now = new Date().toISOString();
+      demoState = {
+        ...demoState,
+        concepts: demoState.concepts.map((c) => {
+          if (c.slug !== req.params.slug) return c;
+          const nextStatus: ConceptRecord["status"] =
+            c.status === "internalized" ? "internalized" : "pinned";
+          return {
+            ...c,
+            status: nextStatus,
+            pinnedAt: c.pinnedAt ?? now,
+            scaffoldExported: true,
+            lastSeenAt: now,
+          };
+        }),
+      };
+      res.json({ demoState });
+      return;
+    }
+    const personalState = await personalStore.withLock(() =>
+      personalStore.markScaffoldExported(req.params.slug)
+    );
+    res.json({ personalState });
+  });
+
   app.post("/api/catches/:id/dismiss", async (req, res) => {
     const { scope } = (req.body || {}) as { scope?: "demo" | "personal" };
     if (scope === "demo") {
@@ -380,7 +583,69 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
     res.json({ demoState });
   });
 
-  return { app, authToken };
+  // Single-process companion mode: serve compiled React frontend if dist/ exists
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const distDir = options.staticDistDir ?? path.resolve(__dirname, "../dist");
+  if (fs.existsSync(path.join(distDir, "index.html"))) {
+    app.use(express.static(distDir));
+    app.use((req, res, next) => {
+      if (req.method !== "GET" || req.path.startsWith("/api")) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(distDir, "index.html"));
+    });
+  }
+
+  /** Starts the quiet background companion loop (notifies strictly when newCatches > 0). */
+  const startBackgroundWatcher = (intervalMs = options.daemonIntervalMs ?? 60_000) => {
+    daemonActive = true;
+    let running = false;
+
+    const tick = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const effectiveEnv = getEffectiveEnv();
+        if (!detectProviderStatus(effectiveEnv).activeProvider) {
+          lastDaemonScanAt = new Date().toISOString();
+          return;
+        }
+        const summary = await runCompanionScanCycle({
+          store: personalStore,
+          env: effectiveEnv,
+          claudeDir: options.claudeDir,
+          codexDir: options.codexDir,
+          fetchImpl: options.fetchImpl,
+        });
+        lastDaemonScanAt = summary.lastScanAt;
+        if (summary.newCatches.length > 0) {
+          const first = summary.newCatches[0];
+          const body =
+            summary.newCatches.length === 1
+              ? `${first.conceptName} (${first.sessionTitle})`
+              : `${summary.newCatches.length} new catches ready in your Morning Mirror.`;
+          await sendQuietOsNotification({ title: "Tacitia · Morning Mirror", body });
+        }
+      } catch {
+        // Keep background daemon resilient; errors surface cleanly on manual scan
+      } finally {
+        running = false;
+      }
+    };
+
+    void tick();
+    const timer = setInterval(() => {
+      void tick();
+    }, intervalMs);
+    timer.unref();
+    return () => {
+      daemonActive = false;
+      clearInterval(timer);
+    };
+  };
+
+  return { app, authToken, getBridgeToken: getCurrentBridgeToken, startBackgroundWatcher };
 }
 
 const isDirectRun =
@@ -389,8 +654,12 @@ const isDirectRun =
 
 if (isDirectRun) {
   const port = Number(process.env.TACITIA_PORT || "4319");
-  const { app } = createTacitiaApp();
+  const { app, startBackgroundWatcher } = createTacitiaApp();
   app.listen(port, "127.0.0.1", () => {
-    console.log(`Tacitia local API listening on http://127.0.0.1:${port}`);
+    console.log(`Tacitia Local Companion listening on http://127.0.0.1:${port}`);
+    if (process.env.TACITIA_DAEMON === "1") {
+      startBackgroundWatcher();
+      console.log("Background Claude Code + Codex watcher active (quiet mode: notifies only when catches > 0).");
+    }
   });
 }

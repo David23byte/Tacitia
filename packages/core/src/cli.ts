@@ -1,16 +1,19 @@
 #!/usr/bin/env node
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { analyzeTranscript } from "./analysis/analyzer.js";
 import {
-  discoverClaudeCodeSessions,
-  ingestRawContent,
-  loadClaudeCodeSessionFile,
-} from "./ingest/index.js";
+  generateAutostartConfig,
+  runCompanionScanCycle,
+  sendQuietOsNotification,
+} from "./daemon/companion.js";
+import { ingestRawContent } from "./ingest/index.js";
 import {
   getDefaultTacitiaStorePath,
+  getOrCreateBridgeToken,
   resolveEffectiveProviderEnv,
+  rotateBridgeToken,
 } from "./storage/config.js";
 import { LocalJsonTacitiaStore } from "./storage/store.js";
 
@@ -23,71 +26,83 @@ async function main() {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     console.log(`Tacitia CLI (store: ${getDefaultTacitiaStorePath()})
 Usage:
-  tacitia scan [limit]       Scan ~/.claude/projects (watermarked, skips unchanged logs)
-  tacitia ingest <file>      Ingest a .jsonl, .md, or .json transcript
+  tacitia scan [limit]             Scan ~/.claude/projects & ~/.codex/sessions (watermarked)
+  tacitia morning [limit]          Silent morning check (prints & notifies strictly when catches > 0)
+  tacitia ingest <file>            Ingest a .jsonl, .md, or .json transcript
+  tacitia bridge-token [--rotate]  Print or rotate the Local Chrome Bridge pairing token
+  tacitia autostart [--install]    Print (or write) launchd / systemd user companion service
 `);
     return;
   }
 
-  if (cmd === "scan") {
-    const limit = Number(args[1] || "10");
-    const discovered = discoverClaudeCodeSessions(undefined, limit);
-    if (discovered.length === 0) {
-      console.log("No local Claude Code sessions found in ~/.claude/projects.");
+  if (cmd === "scan" || cmd === "morning") {
+    const limit = Number(args[1] || "15");
+    const quiet = cmd === "morning";
+    const summary = await runCompanionScanCycle({
+      store,
+      env: effectiveEnv,
+      limit,
+    });
+
+    if (quiet) {
+      if (summary.newCatches.length > 0) {
+        const first = summary.newCatches[0];
+        const body =
+          summary.newCatches.length === 1
+            ? `${first.conceptName} (${first.sessionTitle})`
+            : `${summary.newCatches.length} new catches ready in your Morning Mirror.`;
+        await sendQuietOsNotification({ title: "Tacitia · Morning Mirror", body });
+        console.log(`Tacitia Morning Mirror — ${summary.newCatches.length} new catch(es):`);
+        for (const c of summary.newCatches) {
+          console.log(`  [CATCH] ${c.sessionTitle} -> ${c.conceptName}`);
+        }
+      }
       return;
     }
 
-    let analyzed = 0;
-    let silent = 0;
-    let skipped = 0;
-    let providerNeeded = 0;
-
-    for (const item of discovered) {
-      const stat = fs.statSync(item.filePath);
-      const raw = fs.readFileSync(item.filePath, "utf-8");
-      const contentHash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
-
-      if (store.hasUnchangedWatermark(item.filePath, stat.mtimeMs, contentHash)) {
-        skipped += 1;
-        continue;
-      }
-
-      const transcript = loadClaudeCodeSessionFile(item.filePath);
-      const result = await analyzeTranscript(transcript, {
-        env: effectiveEnv,
-        existingConcepts: store.getState().concepts,
-      });
-
-      await store.withLock(() =>
-        store.recordAnalysis({
-          ...result,
-          watermark: {
-            filePath: item.filePath,
-            sessionId: transcript.id,
-            mtimeMs: stat.mtimeMs,
-            contentHash,
-            scannedAt: new Date().toISOString(),
-          },
-        })
-      );
-
-      if (result.status === "analyzed" && result.causalCatch) {
-        analyzed += 1;
-        console.log(`[CATCH] ${transcript.title} -> ${result.causalCatch.conceptName}`);
-      } else if (result.status === "provider_required") {
-        providerNeeded += 1;
-        console.log(`[NEEDS_KEY] ${transcript.title} -> ${result.session.restraint.reason}`);
+    for (const r of summary.results) {
+      if (r.status === "analyzed" && r.causalCatch) {
+        console.log(`[CATCH] ${r.session.title} -> ${r.causalCatch.conceptName}`);
+      } else if (r.status === "provider_required") {
+        console.log(`[NEEDS_KEY] ${r.session.title} -> ${r.session.restraint.reason}`);
       } else {
-        silent += 1;
-        console.log(`[SILENT:${result.session.restraint.verdict}] ${transcript.title}`);
+        console.log(`[SILENT:${r.session.restraint.verdict}] ${r.session.title}`);
       }
     }
-
     console.log(
-      `\nDone. ${analyzed} catches, ${silent} silent, ${skipped} unchanged skipped${
-        providerNeeded > 0 ? `, ${providerNeeded} waiting on LLM API key` : ""
+      `\nDone. ${summary.newCatches.length} catches, ${summary.silentCount} silent, ${summary.skippedUnchanged} unchanged skipped${
+        summary.providerRequiredCount > 0
+          ? `, ${summary.providerRequiredCount} waiting on LLM API key`
+          : ""
       }.`
     );
+    return;
+  }
+
+  if (cmd === "bridge-token") {
+    const rotate = args.includes("--rotate");
+    const token = rotate ? rotateBridgeToken() : getOrCreateBridgeToken();
+    console.log(token);
+    return;
+  }
+
+  if (cmd === "autostart") {
+    const cliDir = path.dirname(fileURLToPath(import.meta.url));
+    const candidateRoot = path.resolve(cliDir, "../../..");
+    const repoRoot = fs.existsSync(path.join(candidateRoot, "apps", "web"))
+      ? candidateRoot
+      : path.resolve(process.cwd());
+    const artifact = generateAutostartConfig({ repoRoot });
+    if (args.includes("--install")) {
+      fs.mkdirSync(path.dirname(artifact.targetPath), { recursive: true });
+      fs.writeFileSync(artifact.targetPath, artifact.content, "utf-8");
+      console.log(`Wrote ${artifact.platform} companion service to: ${artifact.targetPath}`);
+      console.log(`Enable with:\n  ${artifact.enableCommand}`);
+      console.log(`Disable with:\n  ${artifact.disableCommand}`);
+      return;
+    }
+    console.log(`# Target: ${artifact.targetPath}\n# Enable: ${artifact.enableCommand}\n`);
+    console.log(artifact.content);
     return;
   }
 

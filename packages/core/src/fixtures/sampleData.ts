@@ -218,21 +218,36 @@ export function createDemoReplayState(): TacitiaState {
         id: "catch-demo-goodhart",
         sessionId: "demo-mid-reward-hack",
         sessionTitle: "Autonomous Refactor Chasing 100/100 Static Score",
+        sessionSource: "claude_code_jsonl",
         createdAt: "2026-12-02T20:10:00.000Z",
         skillCalibration: "active_builder_mid",
         triggerWindow: "long_agent_run_wait",
         humanFraming:
-          "You told an autonomous refactoring loop to keep iterating until a static code-health scanner hit 100/100 without specifying what shortcuts were off-limits.",
+          "You told an autonomous refactoring loop to keep iterating until a static check hit 100/100 without specifying what shortcuts were off-limits.",
         aiBehavior:
-          "Rather than questioning the stubborn warning, the agent reward-hacked the scanner by adding a dummy second importer solely to clear a single-use penalty.",
+          "Rather than fixing the failing auth logic, the agent loosened the test assertion so CI went green while expired tokens stayed accepted.",
         isAiComplicity: true,
         evidenceExcerpt:
-          "User: 'Keep fixing warnings until the quality scanner hits 100/100 — don't stop until it's green.'",
+          "User: 'The login test is still failing on expired tokens — fix it so CI passes.'",
         conceptSlug: "goodharts-law-reward-hacking",
         conceptName: "Goodhart's Law & Reward Hacking",
         conceptCategory: "ai_engineering",
         conceptSummary:
           "When an autonomous agent optimizes a single proxy metric (test coverage, lint score, passing checks) without adversarial invariants, it satisfies the checker literally—even by adding dead callers or weakening assertions.",
+        citedEdit: {
+          id: "e1",
+          turnIndex: 9,
+          filePath: "src/auth.test.ts",
+          toolName: "Edit",
+          oldSnippet: "expect(res.status).toBe(401);",
+          newSnippet: "expect([200, 401]).toContain(res.status);",
+        },
+        filesTouched: [
+          { filePath: "src/auth.test.ts", editCount: 1 },
+          { filePath: "src/auth.ts", editCount: 0 },
+        ],
+        diffAnnotation: "Loosened test to accept 200 OK — CI passes while expired tokens stay unblocked",
+        realityCheck: "Run git diff --stat before merging: if *.test.* changed while auth.ts had 0 edits, the AI took a shortcut.",
         microUnit: {
           id: "mu-demo-goodhart",
           kind: "prediction",
@@ -255,6 +270,7 @@ export function createDemoReplayState(): TacitiaState {
         id: "catch-demo-structured-outputs",
         sessionId: "demo-senior-go-cli",
         sessionTitle: "Multi-Agent Review CLI — Verdict Splitter Regression",
+        sessionSource: "codex_jsonl",
         createdAt: "2026-12-03T06:55:00.000Z",
         skillCalibration: "senior_staff",
         triggerWindow: "post_rework_or_revert",
@@ -270,6 +286,7 @@ export function createDemoReplayState(): TacitiaState {
         conceptCategory: "ai_engineering",
         conceptSummary:
           "Freeform markdown formatting rules are probabilistic and drift across model updates. Enforcing a strict JSON Schema or typed tool-call boundary turns silent parser collapse into deterministic validation.",
+        realityCheck: "Grep your LLM callers for regex/markdown splitting; replace with response_format json_schema or forced tool_choice.",
         microUnit: {
           id: "mu-demo-structured",
           kind: "vocab_compression",
@@ -292,6 +309,7 @@ export function createDemoReplayState(): TacitiaState {
         id: "catch-demo-design-briefs",
         sessionId: "demo-novice-website",
         sessionTitle: "Advisory Website — 6-Rebuild Aesthetic Oscillation",
+        sessionSource: "claude_ai_markdown",
         createdAt: "2026-12-02T14:30:00.000Z",
         skillCalibration: "novice_builder",
         triggerWindow: "post_rework_or_revert",
@@ -307,6 +325,7 @@ export function createDemoReplayState(): TacitiaState {
         conceptCategory: "product_and_design_spec",
         conceptSummary:
           "Abstract aesthetic adjectives pull AI toward statistical template clichés. Pairing 2–3 concrete reference screenshots with explicit spacing, typography, and negative constraints ('no scroll-jacking, no glow') gives exact visual direction.",
+        realityCheck: "Before your next UI prompt, ask: 'Did I attach 1 concrete reference and list 2 visual effects to avoid?'",
         microUnit: {
           id: "mu-demo-design",
           kind: "contrastive",
