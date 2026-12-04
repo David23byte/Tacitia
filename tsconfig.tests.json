@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"]
+  },
+  "include": ["packages/core/tests/**/*.ts", "apps/web/tests/**/*.ts", "vitest.config.ts", "vitest.setup.ts"]
+}

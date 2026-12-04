@@ -98,6 +98,22 @@ npm test
 npm run build
 ```
 
+### Verification & Continuous Integration
+
+Run the same sequence locally that CI runs on every pull request and push to `main`:
+
+```bash
+npm ci                    # exact install from package-lock.json
+npm run typecheck         # core, web UI, web server, and tests (emits core .d.ts used by the web app)
+npm run build             # production build: core engine + web UI + companion server
+npm test                  # Vitest suite (hermetic, see below)
+npm audit --omit=dev      # production dependency security audit
+```
+
+[GitHub Actions](./.github/workflows/ci.yml) runs `npm ci`, the type-check, build, and tests on **Windows, macOS, and Linux** across the supported Node.js LTS lines **22, 24, and 26**, plus a separate production `npm audit` job. The workflow uses a read-only token, no secrets, and SHA-pinned actions.
+
+The test suite is hermetic by construction ([`vitest.setup.ts`](./vitest.setup.ts)): it needs **no API keys, makes no paid LLM calls, and never reads personal conversation logs or real Tacitia state**. Before every test file it redirects `HOME`/`USERPROFILE` and all `TACITIA_*` paths to a temporary sandbox, removes provider keys from the environment, and blocks any non-loopback network request. Provider behaviour is exercised with injected mock `fetchImpl` responses.
+
 ---
 
 ## Architecture & Agent Handoff

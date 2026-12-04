@@ -43,12 +43,21 @@ This document captures the verified state of Tacitia and the next queued milesto
 2. **T3 Code safety defaults to configure once:**
    - Change *Settings → Threads → New threads → Permissions* from **Full access** to **Supervised** or **Auto-accept edits**.
    - Optionally disable T3 Code's default usage telemetry by setting user env var `T3CODE_TELEMETRY_ENABLED=false` (or `DO_NOT_TRACK=1`).
-3. Verify locally:
+3. Verify locally (same sequence as CI; see [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)):
    ```powershell
+   npm ci
+   npm run typecheck
+   npm run build
    npm test
+   npm audit --omit=dev
+   ```
+   Tests are hermetic ([`vitest.setup.ts`](./vitest.setup.ts)): no API keys, no paid LLM calls, no personal logs, and no access to the real `~/.tacitia` state. `HOME`/`USERPROFILE`/`TACITIA_*` point to a temp sandbox, provider keys are stripped, and non-loopback network calls are blocked.
+4. Manually verify the companion and Mini-Mirror (not covered by CI because it opens a real browser window):
+   ```powershell
    npm run companion
    ```
    Open `http://127.0.0.1:4319` → **Add & Settings → Mirror Alerts** → click **Send test alert** to verify the bottom-right Edge `--app` Mini-Mirror popup on Windows 11.
+5. **Continuous integration:** every pull request and push to `main` runs `npm ci` → `typecheck` → `build` → `test` on Windows, macOS, and Linux across Node.js LTS 22, 24, and 26, plus a production `npm audit --omit=dev` job. Merge only when all checks are green.
 
 ---
 
@@ -81,6 +90,6 @@ Wrap [`apps/web/src/components/MiniMirror.tsx`](./apps/web/src/components/MiniMi
 
 Recorded during the 2026-12 dependency security maintenance (Zod 3 → 4.6.7, Vitest 3 → 5.1.2). All three pre-date that upgrade; none blocks `npm run build`, `npm test`, or `npm audit`.
 
-1. **Vite type-check split in `apps/web/vite.config.ts`:** `apps/web` pins `vite@^6` (nested `6.4.6`) while `@vitejs/plugin-react@4` and Vitest resolve the hoisted root `vite@7.3.8`. A standalone `npx tsc --noEmit -p apps/web/tsconfig.json` therefore reports a `Plugin` type mismatch in `vite.config.ts` only (`apps/web/src` is clean). Not part of `npm run build`. Fix: align on one Vite major (upgrade `apps/web` to Vite 7 with a matching `@vitejs/plugin-react`), then re-verify the build, `/mini`, and the CSP.
+1. ~~**Vite type-check split in `apps/web/vite.config.ts`**~~ — **Resolved (CI setup):** `apps/web` now uses `vite@^7.3.8`, the same single copy used by `@vitejs/plugin-react@4.7` and Vitest, so `npm run typecheck` is clean and enforced in CI. Build, `/`, `/mini`, CSP (no inline scripts), and the Vite dev server were re-verified.
 2. **Raw Zod error bodies in API `400` responses:** `POST /api/settings/alerts` (and other handlers that forward `err.message`) return the raw JSON-serialized `ZodError` issue array (e.g. `{"error":"[{\"code\":\"invalid_format\",...,\"message\":\"Use HH:MM (24h)\"}]"}`), which the UI displays verbatim. Fix: map Zod failures to a concise human message (e.g. `z.prettifyError` or first `issue.message`) at the server boundary without leaking schema internals.
 3. **Windows file-permission limitation:** `config.json` (API keys, bridge token), `state.json`, and `alerts.json` are written with `mode: 0o600` + `chmodSync`, which only applies on macOS/Linux. On Windows, Node's `chmod` only toggles read-only, so protection relies on the default per-user ACL of `%USERPROFILE%\.tacitia`. The `0600` test assertion is skipped on `win32` for this reason. Fix (optional): restrict the directory ACL on Windows via `icacls` spawned with an explicit argument array (no PowerShell / shell interpolation, per CLAUDE.md), with a test that verifies the resulting ACL.
