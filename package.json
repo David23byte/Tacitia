@@ -14,6 +14,7 @@
     "dev": "npm --workspace @tacitia/web run dev",
     "build": "npm --workspace @tacitia/core run build && npm --workspace @tacitia/web run build",
     "companion": "npm run build && node apps/web/dist-server/index.js --daemon",
+    "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/web/tsconfig.server.json --noEmit && tsc -p tsconfig.tests.json",
     "test": "vitest run",
     "tacitia": "npm --workspace @tacitia/core run cli --"
   },

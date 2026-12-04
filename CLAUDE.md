@@ -49,12 +49,16 @@ Read [`HANDOFF.md`](./HANDOFF.md) for current build status and next milestones.
 
 ## Verification Before Any Commit
 
-Always run both and confirm zero errors:
+Before submitting any change (commit, push, or pull request), run all four and confirm zero errors and zero vulnerabilities:
 
 ```bash
-npm run build
-npm test
+npm run typecheck      # core, web UI, web server, and tests
+npm run build          # production build
+npm test               # hermetic Vitest suite (no API keys, network, or real ~/.tacitia state)
+npm audit --omit=dev   # production dependency security audit
 ```
+
+These mirror the required GitHub Actions checks in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) (Windows, macOS, Linux × Node LTS 22/24/26). Never weaken, skip, or delete tests to make CI pass — fix the underlying issue.
 
 Local run & CLI shortcuts:
 - Start companion + Mini-Mirror daemon: `npm run companion`
