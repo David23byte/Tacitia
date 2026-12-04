@@ -41,9 +41,12 @@ export const AlertRuntimeSchema = z.object({
     .optional(),
 });
 
+// Zod 4: `.default()` short-circuits and returns its value WITHOUT parsing it, so `.default({})`
+// would yield an empty settings object instead of the calm `morning` + `whisper` defaults.
+// `.prefault({})` parses the fallback through the inner schema (Zod 3 `.default()` semantics).
 export const AlertsFileSchema = z.object({
-  settings: AlertSettingsSchema.default({}),
-  runtime: AlertRuntimeSchema.default({}),
+  settings: AlertSettingsSchema.prefault({}),
+  runtime: AlertRuntimeSchema.prefault({}),
 });
 
 export type AlertSettings = z.infer<typeof AlertSettingsSchema>;

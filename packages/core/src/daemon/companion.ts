@@ -190,11 +190,12 @@ export function generateAutostartConfig(options: {
     };
   }
 
-  const serverEntry = path.join(options.repoRoot, "apps", "web", "dist-server", "index.js");
+  // launchd/systemd targets are POSIX: pin path.posix so configs are correct even when generated on Windows.
+  const serverEntry = path.posix.join(options.repoRoot, "apps", "web", "dist-server", "index.js");
 
   if (platform === "darwin") {
-    const targetPath = path.join(home, "Library", "LaunchAgents", "dev.tacitia.companion.plist");
-    const logPath = path.join(home, ".tacitia", "companion.log");
+    const targetPath = path.posix.join(home, "Library", "LaunchAgents", "dev.tacitia.companion.plist");
+    const logPath = path.posix.join(home, ".tacitia", "companion.log");
     const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -235,7 +236,7 @@ export function generateAutostartConfig(options: {
     };
   }
 
-  const targetPath = path.join(home, ".config", "systemd", "user", "tacitia-companion.service");
+  const targetPath = path.posix.join(home, ".config", "systemd", "user", "tacitia-companion.service");
   const content = `[Unit]
 Description=Tacitia Local Companion (Causal Mirror Daemon)
 After=default.target

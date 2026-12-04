@@ -45,8 +45,12 @@ describe("Tacitia V1.2b Companion Daemon & V1.2c Chrome Bridge Helpers", () => {
       expect(first.startsWith("tac_bridge_")).toBe(true);
       expect(getOrCreateBridgeToken(configPath)).toBe(first);
 
-      const mode = fs.statSync(configPath).mode & 0o777;
-      expect(mode).toBe(0o600);
+      // POSIX permission bits only exist on macOS/Linux. Windows has no 0600 equivalent via
+      // fs.chmod (it only toggles read-only) and relies on the per-user profile ACL instead.
+      if (process.platform !== "win32") {
+        const mode = fs.statSync(configPath).mode & 0o777;
+        expect(mode).toBe(0o600);
+      }
 
       const rotated = rotateBridgeToken(configPath);
       expect(rotated.startsWith("tac_bridge_")).toBe(true);
