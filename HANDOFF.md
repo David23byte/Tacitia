@@ -1,6 +1,6 @@
 # Tacitia — Project Handoff & Roadmap (Ready for T3 Code)
 
-This document captures the verified state of Tacitia and the next queued milestones for continuing locally in **T3 Code** (running Claude Code, Codex, and/or Antigravity on Windows at `C:\Users\david\Tacitia`).
+This document captures the verified state of Tacitia and the next queued milestones for continuing locally in **T3 Code** (running Claude Code, Codex, and/or Antigravity on Windows at `C:\Users\david\Projects\Tacitia`).
 
 ---
 
@@ -34,7 +34,8 @@ This document captures the verified state of Tacitia and the next queued milesto
 
 ## 2. Quick T3 Code Setup Checklist (Windows)
 
-1. Pull latest changes in `C:\Users\david\Tacitia`:
+0. **Prerequisite — Node.js `22.12+`** (Node 22 LTS or 24 LTS recommended; also `>=26`). This floor comes from the dev toolchain (Vitest 5 requires `^22.12.0 || ^24.0.0 || >=26.0.0`, the strictest of the toolchain ranges) and is declared in root `package.json` `engines`. Check with `node -v`.
+1. Pull latest changes in `C:\Users\david\Projects\Tacitia`:
    ```powershell
    git pull
    npm install
@@ -73,3 +74,13 @@ Wrap [`apps/web/src/components/MiniMirror.tsx`](./apps/web/src/components/MiniMi
 
 ### Milestone 4 — Optional V1.2a.1 Format Polish
 - Lightweight 2-branch CSS-only causal fork comparison card strictly for non-code conceptual catches (`citedEdit` absent). No generative SVGs.
+
+---
+
+## 4. Technical Backlog (Known, Non-Blocking)
+
+Recorded during the 2026-12 dependency security maintenance (Zod 3 → 4.6.7, Vitest 3 → 5.1.2). All three pre-date that upgrade; none blocks `npm run build`, `npm test`, or `npm audit`.
+
+1. **Vite type-check split in `apps/web/vite.config.ts`:** `apps/web` pins `vite@^6` (nested `6.4.6`) while `@vitejs/plugin-react@4` and Vitest resolve the hoisted root `vite@7.3.8`. A standalone `npx tsc --noEmit -p apps/web/tsconfig.json` therefore reports a `Plugin` type mismatch in `vite.config.ts` only (`apps/web/src` is clean). Not part of `npm run build`. Fix: align on one Vite major (upgrade `apps/web` to Vite 7 with a matching `@vitejs/plugin-react`), then re-verify the build, `/mini`, and the CSP.
+2. **Raw Zod error bodies in API `400` responses:** `POST /api/settings/alerts` (and other handlers that forward `err.message`) return the raw JSON-serialized `ZodError` issue array (e.g. `{"error":"[{\"code\":\"invalid_format\",...,\"message\":\"Use HH:MM (24h)\"}]"}`), which the UI displays verbatim. Fix: map Zod failures to a concise human message (e.g. `z.prettifyError` or first `issue.message`) at the server boundary without leaking schema internals.
+3. **Windows file-permission limitation:** `config.json` (API keys, bridge token), `state.json`, and `alerts.json` are written with `mode: 0o600` + `chmodSync`, which only applies on macOS/Linux. On Windows, Node's `chmod` only toggles read-only, so protection relies on the default per-user ACL of `%USERPROFILE%\.tacitia`. The `0600` test assertion is skipped on `win32` for this reason. Fix (optional): restrict the directory ACL on Windows via `icacls` spawned with an explicit argument array (no PowerShell / shell interpolation, per CLAUDE.md), with a test that verifies the resulting ACL.

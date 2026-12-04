@@ -10,6 +10,8 @@ Read the full product thesis and 110-transcript empirical study summary in [THES
 
 ## Quick Start
 
+**Requirements:** Node.js `22.12+` (Node 22 LTS or 24 LTS recommended; also `>=26`), as declared in `package.json` `engines`.
+
 ```bash
 npm install
 npm run dev
