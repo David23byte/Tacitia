@@ -648,16 +648,16 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
   return { app, authToken, getBridgeToken: getCurrentBridgeToken, startBackgroundWatcher };
 }
 
+const normalizedEntry = (process.argv[1] || "").replace(/\\/g, "/");
 const isDirectRun =
-  process.argv[1] &&
-  (process.argv[1].endsWith("server/index.ts") || process.argv[1].endsWith("dist-server/index.js"));
+  normalizedEntry.endsWith("server/index.ts") || normalizedEntry.endsWith("dist-server/index.js");
 
 if (isDirectRun) {
   const port = Number(process.env.TACITIA_PORT || "4319");
   const { app, startBackgroundWatcher } = createTacitiaApp();
   app.listen(port, "127.0.0.1", () => {
     console.log(`Tacitia Local Companion listening on http://127.0.0.1:${port}`);
-    if (process.env.TACITIA_DAEMON === "1") {
+    if (process.env.TACITIA_DAEMON === "1" || process.argv.includes("--daemon")) {
       startBackgroundWatcher();
       console.log("Background Claude Code + Codex watcher active (quiet mode: notifies only when catches > 0).");
     }
