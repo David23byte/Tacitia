@@ -46,15 +46,18 @@ Optional overrides:
 
 ---
 
-## Local Companion Daemon (V1.2b) & Chrome Bridge (V1.2c)
+## Local Companion Daemon (V1.2b) & Bottom-Right Mini-Mirror
 
-Run Tacitia as a single-process quiet local companion (`127.0.0.1:4319`) that serves the compiled UI, watches `~/.claude/projects` and `~/.codex/sessions` in the background, and fires a native OS notification **strictly when `newCatches > 0`**:
+Run Tacitia as a single-process quiet local companion (`127.0.0.1:4319`) that serves the compiled UI, watches `~/.claude/projects` and `~/.codex/sessions` in the background, and opens a compact bottom-right **Mini-Mirror** popup (`/mini`) only when unread catches exist and your scheduled **Mirror Alerts** window arrives:
 
 ```bash
 # Single-process companion mode (builds UI + API and starts quiet background watcher)
 npm run companion
 
-# Preview or install login autostart (macOS launchd .plist / Linux systemd --user)
+# Test the bottom-right Mini-Mirror popup right now (companion must be running)
+npm run tacitia -- test-alert
+
+# Preview or install login autostart (Windows Startup .cmd / macOS launchd .plist / Linux systemd --user)
 npm run tacitia -- autostart
 npm run tacitia -- autostart --install
 
@@ -63,12 +66,14 @@ npm run tacitia -- bridge-token
 npm run tacitia -- bridge-token --rotate
 ```
 
+Customize **When to nudge me** (`Morning`, `End of day`, `Morning & End of day`, `As catches arrive`, `Off`), **Alert style** (`Whisper` private default vs `Preview`), and **Popup size** (`Compact`, `Standard`, `Expanded`) under **Add & Settings → Mirror Alerts**.
+
 ### 1-Click Browser Capture (Claude.ai, ChatGPT, Replit)
 
 Load [`apps/extension/`](./apps/extension/README.md) as an unpacked Manifest V3 Chrome/Arc/Brave extension:
 - Uses `activeTab` + `scripting` strictly on click (zero background scraping, zero cloud relay).
 - Redacts API keys, JWTs, cookies, and private keys **inside Chrome** before sending to `127.0.0.1:4319`.
-- Authenticates with a least-privilege `X-Tacitia-Bridge-Token` scoped strictly to `GET /api/companion/status` and `POST /api/ingest/upload` (`403` on `/api/state` and `/api/settings/*`).
+- Authenticates with a least-privilege `X-Tacitia-Bridge-Token` scoped strictly to `GET /api/companion/status` and `POST /api/ingest/upload` (`403` on `/api/state`, `/api/settings/*`, and `/api/alerts/*`).
 
 ---
 
@@ -93,9 +98,11 @@ npm run build
 
 ---
 
-## Architecture
+## Architecture & Agent Handoff
 
-- **`packages/core`** — Zero-UI TypeScript engine: deterministic transcript & `EditEvent[]` parsers (Claude Code `.jsonl`, Codex CLI `.jsonl`, labeled Markdown, `conversations.json`, `TCA-002`, plus single-pass raw text), local secret redactor, empirical Restraint Gate, canonical 24-slug concept taxonomy, single-source flat Zod-to-provider schema compiler (Anthropic `tool_choice`, OpenAI `json_schema`, Gemini `responseSchema` + HTTP `429` backoff), mutex-serialized atomic JSON store with 7-day diff TTL / 14-day excerpt TTL / corrupt-state quarantine, quiet Companion scan loop + OS autostart generators, and CLI.
-- **`apps/web`** — Single-process Companion + CSP & loopback-secured Express API (`X-Tacitia-Token` + least-privilege `X-Tacitia-Bridge-Token` + strict CORS allowlist + isolated Demo Replay vs. Personal state) and calm 2-tab (`Mirror | Field Guide`) Editorial + Terminal React UI with unspoiled file-touch prediction strips, verbatim `annotated_diff` reveals, and copyable `CLAUDE.md` guardrails.
+- **`packages/core`** — Zero-UI TypeScript engine: deterministic transcript & `EditEvent[]` parsers (Claude Code `.jsonl`, Codex CLI `.jsonl`, labeled Markdown, `conversations.json`, `TCA-002`, plus single-pass raw text), local secret redactor, empirical Restraint Gate, canonical 24-slug concept taxonomy, single-source flat Zod-to-provider schema compiler (Anthropic `tool_choice`, OpenAI `json_schema`, Gemini `responseSchema` + HTTP `429` backoff), mutex-serialized atomic JSON store (`7d` diff / `14d` excerpt TTL + corrupt-state quarantine), isolated `~/.tacitia/alerts.json` scheduler, Mini-Mirror app-window launcher, OS autostart generators (Windows/macOS/Linux), and CLI.
+- **`apps/web`** — Single-process Companion + CSP & loopback-secured Express API (`X-Tacitia-Token` + least-privilege `X-Tacitia-Bridge-Token`), calm 2-tab (`Mirror | Field Guide`) Editorial + Terminal React UI, and the compact bottom-right **`/mini`** interactive Mini-Mirror route.
 - **`apps/extension`** — Zero-cloud Manifest V3 Local Chrome Bridge for 1-click secret-redacted capture from `Claude.ai`, `ChatGPT`, and `Replit`.
+- **Working in T3 Code / Claude Code / Codex?** Start with [`CLAUDE.md`](./CLAUDE.md) (engineering & product guardrails) and [`HANDOFF.md`](./HANDOFF.md) (roadmap & current state).
+
 

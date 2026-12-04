@@ -16,6 +16,9 @@ import {
   rotateBridgeToken,
 } from "./storage/config.js";
 import { LocalJsonTacitiaStore } from "./storage/store.js";
+import { loadAlertsFile, WHISPER_WINDOW_SIZE } from "./storage/alerts.js";
+import { buildAlertText } from "./daemon/alerts.js";
+import { launchMiniMirror } from "./daemon/miniWindow.js";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -29,9 +32,38 @@ Usage:
   tacitia scan [limit]             Scan ~/.claude/projects & ~/.codex/sessions (watermarked)
   tacitia morning [limit]          Silent morning check (prints & notifies strictly when catches > 0)
   tacitia ingest <file>            Ingest a .jsonl, .md, or .json transcript
+  tacitia test-alert               Open the bottom-right Mini-Mirror now (companion must be running)
   tacitia bridge-token [--rotate]  Print or rotate the Local Chrome Bridge pairing token
-  tacitia autostart [--install]    Print (or write) launchd / systemd user companion service
+  tacitia autostart [--install]    Print (or write) login autostart (Windows / macOS / Linux)
 `);
+    return;
+  }
+
+  if (cmd === "test-alert") {
+    const port = Number(process.env.TACITIA_PORT || "4319");
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const health = await fetch(`${base}/api/health`);
+      if (!health.ok) throw new Error(String(health.status));
+    } catch {
+      console.error(`Tacitia companion isn't running on ${base}. Start it with: npm run companion`);
+      process.exitCode = 1;
+      return;
+    }
+    const { settings, runtime } = loadAlertsFile();
+    const result = launchMiniMirror({
+      url: `${base}/mini?demo=1&size=${settings.size}&style=${settings.style}`,
+      width: WHISPER_WINDOW_SIZE.width,
+      height: WHISPER_WINDOW_SIZE.height,
+      screen: runtime.screen,
+    });
+    console.log(
+      result.method === "app_window"
+        ? `Opened the Mini-Mirror with ${result.browser}. Look at the bottom-right corner.`
+        : result.method === "default_browser"
+          ? "No Edge/Chrome found, so it opened in your default browser instead."
+          : `Could not open a window: ${result.error}`
+    );
     return;
   }
 
@@ -46,12 +78,9 @@ Usage:
 
     if (quiet) {
       if (summary.newCatches.length > 0) {
-        const first = summary.newCatches[0];
-        const body =
-          summary.newCatches.length === 1
-            ? `${first.conceptName} (${first.sessionTitle})`
-            : `${summary.newCatches.length} new catches ready in your Morning Mirror.`;
-        await sendQuietOsNotification({ title: "Tacitia · Morning Mirror", body });
+        // Whisper text only: never put session titles in OS notifications (screen-share safe)
+        const text = buildAlertText({ style: "whisper", unreadCount: summary.newCatches.length });
+        await sendQuietOsNotification({ title: text.title, body: text.body });
         console.log(`Tacitia Morning Mirror — ${summary.newCatches.length} new catch(es):`);
         for (const c of summary.newCatches) {
           console.log(`  [CATCH] ${c.sessionTitle} -> ${c.conceptName}`);

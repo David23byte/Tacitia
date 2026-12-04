@@ -1,6 +1,29 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
-import type { ProviderStatus, TacitiaState } from "@tacitia/core";
+import type { AlertSettings, ProviderStatus, TacitiaState } from "@tacitia/core";
 import { api, type LocalSessionFile, type UploadResultItem } from "../api";
+
+const DEFAULT_ALERT_SETTINGS: AlertSettings = {
+  cadence: "morning",
+  morningTime: "09:00",
+  eveningTime: "17:30",
+  quietStart: "22:00",
+  quietEnd: "08:00",
+  style: "whisper",
+  size: "standard",
+};
+
+function summarizeAlertSettings(s: AlertSettings): string {
+  if (s.cadence === "off") return "Off (pull-only) · Check Tacitia whenever you want";
+  const styleLabel = s.style === "whisper" ? "Whisper" : "Preview";
+  const sizeLabel =
+    s.size === "compact" ? "Compact" : s.size === "expanded" ? "Expanded" : "Standard";
+  if (s.cadence === "morning") return `Morning at ${s.morningTime} · ${styleLabel} · ${sizeLabel}`;
+  if (s.cadence === "evening") return `End of day at ${s.eveningTime} · ${styleLabel} · ${sizeLabel}`;
+  if (s.cadence === "both") {
+    return `Morning (${s.morningTime}) & End of day (${s.eveningTime}) · ${styleLabel} · ${sizeLabel}`;
+  }
+  return `As catches arrive (quiet ${s.quietStart}–${s.quietEnd}) · ${styleLabel} · ${sizeLabel}`;
+}
 
 interface IngestPanelProps {
   provider: ProviderStatus;
@@ -63,6 +86,13 @@ export function IngestPanel({
   const [copiedBridge, setCopiedBridge] = useState(false);
   const [localFiles, setLocalFiles] = useState<LocalSessionFile[]>([]);
 
+  // Mirror Alerts settings (collapsed by default)
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertDraft, setAlertDraft] = useState<AlertSettings>(DEFAULT_ALERT_SETTINGS);
+  const [savingAlerts, setSavingAlerts] = useState(false);
+  const [testingAlert, setTestingAlert] = useState(false);
+  const [alertNotice, setAlertNotice] = useState<string | null>(null);
+
   // In-app provider settings (saved privately on the user's computer)
   const [selectedProvider, setSelectedProvider] = useState<"anthropic" | "openai" | "gemini">(
     provider.activeProvider || "gemini"
@@ -70,6 +100,13 @@ export function IngestPanel({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [baseUrlInput, setBaseUrlInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
+
+  useEffect(() => {
+    api
+      .getAlertSettings()
+      .then((res) => setAlertDraft(res.settings))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!devSetupOpen) return;
@@ -104,6 +141,49 @@ export function IngestPanel({
       setBridgeToken(res.bridgeToken);
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : "Failed to rotate bridge token.");
+    }
+  };
+
+  const handleSaveAlerts = async () => {
+    setSavingAlerts(true);
+    setAlertNotice(null);
+    setInlineError(null);
+    try {
+      const res = await api.saveAlertSettings(alertDraft);
+      setAlertDraft(res.settings);
+      setAlertNotice("Alert settings saved locally.");
+    } catch (err) {
+      setInlineError(err instanceof Error ? err.message : "Failed to save alert settings.");
+    } finally {
+      setSavingAlerts(false);
+    }
+  };
+
+  const handleSendTestAlert = async () => {
+    setTestingAlert(true);
+    setAlertNotice(null);
+    setInlineError(null);
+    try {
+      const saved = await api.saveAlertSettings(alertDraft);
+      setAlertDraft(saved.settings);
+      const res = await api.sendTestAlert();
+      if (res.result.method === "app_window") {
+        setAlertNotice(
+          `Opened Mini-Mirror with ${res.result.browser ?? "browser"}${
+            res.usedDemo ? " (using demo catch)" : ""
+          }.`
+        );
+      } else if (res.result.method === "default_browser") {
+        setAlertNotice("Opened Mini-Mirror in your default browser.");
+      } else {
+        setAlertNotice(
+          "Sent a fallback OS alert (no Edge/Chrome window could be opened automatically)."
+        );
+      }
+    } catch (err) {
+      setInlineError(err instanceof Error ? err.message : "Failed to send test alert.");
+    } finally {
+      setTestingAlert(false);
     }
   };
 
@@ -313,6 +393,263 @@ export function IngestPanel({
               {savingKey ? "Saving..." : "Save Provider Locally"}
             </button>
           </form>
+        </div>
+
+        <div className="panel-surface">
+          <button
+            id="alerts-setup-toggle"
+            className="restraint-toggle"
+            type="button"
+            onClick={() => setAlertsOpen((v) => !v)}
+            aria-expanded={alertsOpen}
+          >
+            <div>
+              <h2 className="section-heading" style={{ fontSize: "17px", margin: 0 }}>
+                Mirror Alerts (Bottom-Right Mini-Mirror)
+              </h2>
+              <p className="mirror-session-ref" style={{ margin: "2px 0 0 0" }}>
+                {summarizeAlertSettings(alertDraft)}
+              </p>
+            </div>
+            <span className="btn btn-ghost">{alertsOpen ? "Hide" : "Open"}</span>
+          </button>
+
+          {alertsOpen && (
+            <div style={{ marginTop: "14px", fontSize: "13px", color: "var(--ink-secondary)" }}>
+              <div style={{ marginBottom: "14px" }}>
+                <span className="field-label" style={{ marginTop: 0 }}>
+                  1. When to nudge me (only if unread catches exist)
+                </span>
+                <div className="alert-choice-grid">
+                  {(
+                    [
+                      {
+                        value: "morning",
+                        title: "Morning (default)",
+                        desc: "One calm digest to start your day",
+                      },
+                      {
+                        value: "evening",
+                        title: "End of day",
+                        desc: "One wrap-up digest after coding",
+                      },
+                      {
+                        value: "both",
+                        title: "Morning & End of day",
+                        desc: "At most 2 calm anchors per day",
+                      },
+                      {
+                        value: "instant",
+                        title: "As catches arrive",
+                        desc: "30m cooldown & quiet hours",
+                      },
+                      {
+                        value: "off",
+                        title: "Off (pull-only)",
+                        desc: "Never pop up — check Tacitia anytime",
+                        full: true,
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      id={`alert-cadence-${opt.value}`}
+                      className={`alert-choice-btn ${
+                        alertDraft.cadence === opt.value ? "active" : ""
+                      } ${"full" in opt && opt.full ? "alert-choice-btn-full" : ""}`}
+                      onClick={() =>
+                        setAlertDraft((prev) => ({ ...prev, cadence: opt.value }))
+                      }
+                    >
+                      <span className="alert-choice-title">{opt.title}</span>
+                      <span className="alert-choice-desc">{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {alertDraft.cadence !== "off" && (
+                <>
+                  <div style={{ marginBottom: "14px" }}>
+                    <span className="field-label" style={{ marginTop: 0 }}>
+                      {alertDraft.cadence === "instant" ? "2. Quiet hours" : "2. Anchor time"}
+                    </span>
+                    <div className="alert-time-row">
+                      {(alertDraft.cadence === "morning" || alertDraft.cadence === "both") && (
+                        <div>
+                          <label className="field-label" htmlFor="alert-morning-time">
+                            Morning
+                          </label>
+                          <input
+                            id="alert-morning-time"
+                            type="time"
+                            className="text-input"
+                            style={{ marginBottom: 0 }}
+                            value={alertDraft.morningTime}
+                            onChange={(e) =>
+                              setAlertDraft((prev) => ({
+                                ...prev,
+                                morningTime: e.target.value || "09:00",
+                              }))
+                            }
+                          />
+                        </div>
+                      )}
+                      {(alertDraft.cadence === "evening" || alertDraft.cadence === "both") && (
+                        <div>
+                          <label className="field-label" htmlFor="alert-evening-time">
+                            End of day
+                          </label>
+                          <input
+                            id="alert-evening-time"
+                            type="time"
+                            className="text-input"
+                            style={{ marginBottom: 0 }}
+                            value={alertDraft.eveningTime}
+                            onChange={(e) =>
+                              setAlertDraft((prev) => ({
+                                ...prev,
+                                eveningTime: e.target.value || "17:30",
+                              }))
+                            }
+                          />
+                        </div>
+                      )}
+                      {alertDraft.cadence === "instant" && (
+                        <>
+                          <div>
+                            <label className="field-label" htmlFor="alert-quiet-start">
+                              Quiet start
+                            </label>
+                            <input
+                              id="alert-quiet-start"
+                              type="time"
+                              className="text-input"
+                              style={{ marginBottom: 0 }}
+                              value={alertDraft.quietStart}
+                              onChange={(e) =>
+                                setAlertDraft((prev) => ({
+                                  ...prev,
+                                  quietStart: e.target.value || "22:00",
+                                }))
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="field-label" htmlFor="alert-quiet-end">
+                              Quiet end
+                            </label>
+                            <input
+                              id="alert-quiet-end"
+                              type="time"
+                              className="text-input"
+                              style={{ marginBottom: 0 }}
+                              value={alertDraft.quietEnd}
+                              onChange={(e) =>
+                                setAlertDraft((prev) => ({
+                                  ...prev,
+                                  quietEnd: e.target.value || "08:00",
+                                }))
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: "14px" }}>
+                    <span className="field-label" style={{ marginTop: 0 }}>
+                      3. Alert style (never exposes repo names)
+                    </span>
+                    <div className="alert-choice-grid">
+                      <button
+                        type="button"
+                        id="alert-style-whisper"
+                        className={`alert-choice-btn ${
+                          alertDraft.style === "whisper" ? "active" : ""
+                        }`}
+                        onClick={() => setAlertDraft((prev) => ({ ...prev, style: "whisper" }))}
+                      >
+                        <span className="alert-choice-title">Whisper (default)</span>
+                        <span className="alert-choice-desc">Private — catch count only</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="alert-style-preview"
+                        className={`alert-choice-btn ${
+                          alertDraft.style === "preview" ? "active" : ""
+                        }`}
+                        onClick={() => setAlertDraft((prev) => ({ ...prev, style: "preview" }))}
+                      >
+                        <span className="alert-choice-title">Preview</span>
+                        <span className="alert-choice-desc">Includes 1-line framing</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: "14px" }}>
+                    <span className="field-label" style={{ marginTop: 0 }}>
+                      4. Popup size
+                    </span>
+                    <div className="alert-choice-grid-3">
+                      {(
+                        [
+                          { value: "compact", title: "Compact", desc: "380×520" },
+                          { value: "standard", title: "Standard", desc: "440×640" },
+                          { value: "expanded", title: "Expanded", desc: "560×760" },
+                        ] as const
+                      ).map((sz) => (
+                        <button
+                          key={sz.value}
+                          type="button"
+                          id={`alert-size-${sz.value}`}
+                          className={`alert-choice-btn ${
+                            alertDraft.size === sz.value ? "active" : ""
+                          }`}
+                          onClick={() => setAlertDraft((prev) => ({ ...prev, size: sz.value }))}
+                        >
+                          <span className="alert-choice-title">{sz.title}</span>
+                          <span className="alert-choice-desc">{sz.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  id="save-alerts-btn"
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={savingAlerts || testingAlert}
+                  onClick={handleSaveAlerts}
+                >
+                  {savingAlerts ? "Saving..." : "Save Alert Settings"}
+                </button>
+                <button
+                  id="test-alert-btn"
+                  type="button"
+                  className="btn"
+                  disabled={savingAlerts || testingAlert}
+                  onClick={handleSendTestAlert}
+                >
+                  {testingAlert ? "Opening..." : "Send test alert"}
+                </button>
+              </div>
+
+              {alertNotice && (
+                <p
+                  id="alert-notice"
+                  style={{ margin: "10px 0 0 0", fontSize: "12.5px", color: "var(--accent-sage)" }}
+                >
+                  {alertNotice}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="panel-surface">

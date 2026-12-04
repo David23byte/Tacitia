@@ -1,4 +1,4 @@
-import type { ConceptRecord, ProviderStatus, TacitiaState } from "@tacitia/core";
+import type { AlertSettings, ConceptRecord, ProviderStatus, TacitiaState } from "@tacitia/core";
 
 export interface StateEnvelope {
   personalState: TacitiaState;
@@ -150,4 +150,25 @@ export const api = {
   getBridgeToken: () => requestJson<{ bridgeToken: string }>("/api/settings/bridge"),
   rotateBridgeToken: () =>
     requestJson<{ bridgeToken: string }>("/api/settings/bridge/rotate", { method: "POST" }),
+  getAlertSettings: () => requestJson<{ settings: AlertSettings }>("/api/settings/alerts"),
+  saveAlertSettings: (patch: Partial<AlertSettings>) =>
+    requestJson<{ settings: AlertSettings }>("/api/settings/alerts", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+  sendTestAlert: () =>
+    requestJson<{ result: { method: string; browser?: string; error?: string }; usedDemo: boolean }>(
+      "/api/alerts/test",
+      { method: "POST" }
+    ),
+  snoozeAlerts: (minutes = 60) =>
+    requestJson<{ snoozeUntil: string }>("/api/alerts/snooze", {
+      method: "POST",
+      body: JSON.stringify({ minutes }),
+    }),
+  reportScreen: (area: { availLeft: number; availTop: number; availWidth: number; availHeight: number }) =>
+    requestJson<{ ok: boolean }>("/api/alerts/screen", {
+      method: "POST",
+      body: JSON.stringify(area),
+    }),
 };

@@ -25,6 +25,18 @@ import {
   runCompanionScanCycle,
   saveLocalProviderConfig,
   sendQuietOsNotification,
+  ALERT_WINDOW_SIZES,
+  WHISPER_WINDOW_SIZE,
+  buildAlertText,
+  decideAlert,
+  getDefaultAlertsPath,
+  launchMiniMirror,
+  loadAlertsFile,
+  saveAlertSettings,
+  updateAlertRuntime,
+  type AlertSettings,
+  type MiniWindowResult,
+  type ScreenArea,
   type ConceptRecord,
   type TacitiaState,
 } from "@tacitia/core";
@@ -32,6 +44,7 @@ import {
 export interface CreateTacitiaAppOptions {
   storePath?: string;
   configPath?: string;
+  alertsPath?: string;
   authToken?: string;
   allowedOrigins?: string[];
   env?: NodeJS.ProcessEnv;
@@ -40,6 +53,21 @@ export interface CreateTacitiaAppOptions {
   codexDir?: string;
   staticDistDir?: string;
   daemonIntervalMs?: number;
+  /** Port used to build the Mini-Mirror URL (defaults to TACITIA_PORT or 4319). */
+  publicPort?: number;
+  /** Injectable for tests so no real browser window is opened. */
+  launchMiniWindow?: (params: {
+    url: string;
+    width: number;
+    height: number;
+    screen?: ScreenArea;
+  }) => MiniWindowResult;
+}
+
+function countUnreadCatches(state: TacitiaState): number {
+  return state.catches.filter(
+    (c) => !c.dismissed && c.microUnit.answeredIndex === undefined && !c.microUnit.uncertainRevealed
+  ).length;
 }
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -82,6 +110,29 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
 
   const getEffectiveEnv = () => resolveEffectiveProviderEnv(options.env ?? process.env, configPath);
   const getCurrentBridgeToken = () => getOrCreateBridgeToken(configPath);
+
+  const alertsPath = options.alertsPath || getDefaultAlertsPath();
+  const publicPort = options.publicPort ?? Number(process.env.TACITIA_PORT || "4319");
+  const launchMiniWindow = options.launchMiniWindow ?? ((p) => launchMiniMirror(p));
+
+  /** Opens the bottom-right Mini-Mirror heads-up. Falls back to an OS notification if no window can open. */
+  const openMiniMirror = async (params: { demo?: boolean; settings: AlertSettings }) => {
+    const runtime = loadAlertsFile(alertsPath).runtime;
+    const query = new URLSearchParams({ size: params.settings.size, style: params.settings.style });
+    if (params.demo) query.set("demo", "1");
+    const result = launchMiniWindow({
+      url: `http://127.0.0.1:${publicPort}/mini?${query.toString()}`,
+      width: WHISPER_WINDOW_SIZE.width,
+      height: params.settings.style === "preview" ? WHISPER_WINDOW_SIZE.height + 30 : WHISPER_WINDOW_SIZE.height,
+      screen: runtime.screen,
+    });
+    if (result.method === "failed") {
+      const state = params.demo ? demoState : personalStore.getState();
+      const text = buildAlertText({ style: params.settings.style, unreadCount: Math.max(1, countUnreadCatches(state)) });
+      await sendQuietOsNotification({ title: text.title, body: text.body });
+    }
+    return result;
+  };
 
   const app = express();
   app.use(express.json({ limit: "8mb" }));
@@ -214,6 +265,48 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
 
   app.post("/api/settings/bridge/rotate", (_req, res) => {
     res.json({ bridgeToken: rotateBridgeToken(configPath) });
+  });
+
+  app.get("/api/settings/alerts", (_req, res) => {
+    res.json({ settings: loadAlertsFile(alertsPath).settings });
+  });
+
+  app.post("/api/settings/alerts", (req, res) => {
+    try {
+      const settings = saveAlertSettings((req.body || {}) as Partial<AlertSettings>, alertsPath);
+      res.json({ settings });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid alert settings." });
+    }
+  });
+
+  /** "Send test alert": opens the Mini-Mirror right now (uses Demo catches if you have no unread ones). */
+  app.post("/api/alerts/test", async (_req, res) => {
+    const settings = loadAlertsFile(alertsPath).settings;
+    const useDemo = countUnreadCatches(personalStore.getState()) === 0;
+    const result = await openMiniMirror({ demo: useDemo, settings });
+    res.json({ result, usedDemo: useDemo });
+  });
+
+  app.post("/api/alerts/snooze", (req, res) => {
+    const minutes = Math.min(24 * 60, Math.max(5, Number((req.body || {}).minutes) || 60));
+    const runtime = updateAlertRuntime(
+      { snoozeUntil: new Date(Date.now() + minutes * 60_000).toISOString() },
+      alertsPath
+    );
+    res.json({ snoozeUntil: runtime.snoozeUntil });
+  });
+
+  /** The Mini-Mirror reports the usable screen area so future windows open exactly bottom-right. */
+  app.post("/api/alerts/screen", (req, res) => {
+    const b = (req.body || {}) as Partial<ScreenArea>;
+    const nums = [b.availLeft, b.availTop, b.availWidth, b.availHeight];
+    if (nums.some((n) => typeof n !== "number" || !Number.isFinite(n)) || (b.availWidth ?? 0) < 200) {
+      res.status(400).json({ error: "Invalid screen area." });
+      return;
+    }
+    updateAlertRuntime({ screen: b as ScreenArea }, alertsPath);
+    res.json({ ok: true, sizes: ALERT_WINDOW_SIZES });
   });
 
   app.get("/api/state", (_req, res) => {
@@ -597,7 +690,20 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
     });
   }
 
-  /** Starts the quiet background companion loop (notifies strictly when newCatches > 0). */
+  /**
+   * Quiet background companion loop: scans local logs (when a provider is configured),
+   * then asks the Mirror Alerts scheduler whether it is time to open the Mini-Mirror.
+   */
+  const runAlertCheck = async (newCatchCount: number, now = new Date()) => {
+    const { settings, runtime } = loadAlertsFile(alertsPath);
+    const unreadCount = countUnreadCatches(personalStore.getState());
+    const decision = decideAlert({ settings, runtime, unreadCount, newCatchCount, now });
+    if (!decision.fire) return decision;
+    updateAlertRuntime({ lastFiredSlot: decision.slotKey, lastFiredAt: now.toISOString() }, alertsPath);
+    await openMiniMirror({ settings });
+    return decision;
+  };
+
   const startBackgroundWatcher = (intervalMs = options.daemonIntervalMs ?? 60_000) => {
     daemonActive = true;
     let running = false;
@@ -606,27 +712,22 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
       if (running) return;
       running = true;
       try {
+        let newCatchCount = 0;
         const effectiveEnv = getEffectiveEnv();
-        if (!detectProviderStatus(effectiveEnv).activeProvider) {
+        if (detectProviderStatus(effectiveEnv).activeProvider) {
+          const summary = await runCompanionScanCycle({
+            store: personalStore,
+            env: effectiveEnv,
+            claudeDir: options.claudeDir,
+            codexDir: options.codexDir,
+            fetchImpl: options.fetchImpl,
+          });
+          newCatchCount = summary.newCatches.length;
+          lastDaemonScanAt = summary.lastScanAt;
+        } else {
           lastDaemonScanAt = new Date().toISOString();
-          return;
         }
-        const summary = await runCompanionScanCycle({
-          store: personalStore,
-          env: effectiveEnv,
-          claudeDir: options.claudeDir,
-          codexDir: options.codexDir,
-          fetchImpl: options.fetchImpl,
-        });
-        lastDaemonScanAt = summary.lastScanAt;
-        if (summary.newCatches.length > 0) {
-          const first = summary.newCatches[0];
-          const body =
-            summary.newCatches.length === 1
-              ? `${first.conceptName} (${first.sessionTitle})`
-              : `${summary.newCatches.length} new catches ready in your Morning Mirror.`;
-          await sendQuietOsNotification({ title: "Tacitia · Morning Mirror", body });
-        }
+        await runAlertCheck(newCatchCount);
       } catch {
         // Keep background daemon resilient; errors surface cleanly on manual scan
       } finally {
@@ -645,7 +746,7 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
     };
   };
 
-  return { app, authToken, getBridgeToken: getCurrentBridgeToken, startBackgroundWatcher };
+  return { app, authToken, getBridgeToken: getCurrentBridgeToken, startBackgroundWatcher, runAlertCheck };
 }
 
 const normalizedEntry = (process.argv[1] || "").replace(/\\/g, "/");

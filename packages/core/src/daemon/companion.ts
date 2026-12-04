@@ -135,7 +135,7 @@ export function sendQuietOsNotification(params: {
 }
 
 export interface AutostartArtifact {
-  platform: "darwin" | "linux";
+  platform: "darwin" | "linux" | "win32";
   targetPath: string;
   content: string;
   enableCommand: string;
@@ -143,8 +143,8 @@ export interface AutostartArtifact {
 }
 
 /**
- * Generates clean macOS launchd (.plist) or Linux systemd --user unit files
- * to run the Tacitia Local Companion quietly at login.
+ * Generates login autostart for the Tacitia Local Companion:
+ * macOS launchd (.plist), Linux systemd --user (.service), or a Windows Startup-folder .cmd.
  */
 export function generateAutostartConfig(options: {
   platform?: NodeJS.Platform;
@@ -152,11 +152,44 @@ export function generateAutostartConfig(options: {
   nodeBin?: string;
   port?: number;
   homeDir?: string;
+  appDataDir?: string;
 }): AutostartArtifact {
   const platform = options.platform ?? process.platform;
   const nodeBin = options.nodeBin ?? process.execPath;
   const port = options.port ?? 4319;
   const home = options.homeDir ?? os.homedir();
+
+  if (platform === "win32") {
+    // Startup folder (user-scoped, visible in Task Manager > Startup apps). Avoids registry Run keys,
+    // PowerShell, and .vbs wrappers that corporate security tools often flag.
+    const appData = options.appDataDir ?? process.env.APPDATA ?? path.win32.join(home, "AppData", "Roaming");
+    const targetPath = path.win32.join(
+      appData,
+      "Microsoft",
+      "Windows",
+      "Start Menu",
+      "Programs",
+      "Startup",
+      "Tacitia Companion.cmd"
+    );
+    const serverEntry = path.win32.join(options.repoRoot, "apps", "web", "dist-server", "index.js");
+    const content = [
+      "@echo off",
+      "rem Tacitia Local Companion: starts minimized at sign-in. Delete this file to disable.",
+      `set TACITIA_PORT=${port}`,
+      `cd /d "${options.repoRoot}"`,
+      `start "Tacitia Companion" /min "${nodeBin}" "${serverEntry}" --daemon`,
+      "",
+    ].join("\r\n");
+    return {
+      platform: "win32",
+      targetPath,
+      content,
+      enableCommand: `Starts automatically at your next sign-in. To start now, double-click: "${targetPath}"`,
+      disableCommand: `del "${targetPath}"`,
+    };
+  }
+
   const serverEntry = path.join(options.repoRoot, "apps", "web", "dist-server", "index.js");
 
   if (platform === "darwin") {

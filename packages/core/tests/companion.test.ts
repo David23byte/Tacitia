@@ -84,6 +84,24 @@ describe("Tacitia V1.2b Companion Daemon & V1.2c Chrome Bridge Helpers", () => {
     expect(linux.content).toContain("Environment=TACITIA_DAEMON=1");
     expect(linux.content).toContain("ExecStart=/usr/bin/node /home/dev/Tacitia/apps/web/dist-server/index.js");
     expect(linux.enableCommand).toContain("systemctl --user enable --now");
+
+    const win = generateAutostartConfig({
+      platform: "win32",
+      repoRoot: "C:\\Users\\dev\\Tacitia",
+      nodeBin: "C:\\Program Files\\nodejs\\node.exe",
+      port: 4319,
+      homeDir: "C:\\Users\\dev",
+      appDataDir: "C:\\Users\\dev\\AppData\\Roaming",
+    });
+    expect(win.platform).toBe("win32");
+    expect(win.targetPath).toBe(
+      "C:\\Users\\dev\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Tacitia Companion.cmd"
+    );
+    expect(win.content).toContain("set TACITIA_PORT=4319");
+    expect(win.content).toContain(
+      'start "Tacitia Companion" /min "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\dev\\Tacitia\\apps\\web\\dist-server\\index.js" --daemon'
+    );
+    expect(win.disableCommand).toContain("Tacitia Companion.cmd");
   });
 
   it("runs a watermarked companion scan across Claude Code and Codex logs and skips unchanged files on repeat", async () => {

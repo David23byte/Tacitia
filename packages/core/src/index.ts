@@ -9,5 +9,8 @@ export * from "./analysis/transfer.js";
 export * from "./analysis/analyzer.js";
 export * from "./storage/config.js";
 export * from "./storage/store.js";
+export * from "./storage/alerts.js";
 export * from "./daemon/companion.js";
+export * from "./daemon/alerts.js";
+export * from "./daemon/miniWindow.js";
 export * from "./fixtures/sampleData.js";
