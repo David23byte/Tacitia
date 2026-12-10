@@ -13,6 +13,8 @@ export interface CompanionScanSummary {
   newCatches: Array<{ id: string; conceptName: string; sessionTitle: string }>;
   silentCount: number;
   providerRequiredCount: number;
+  /** Per-file failures (C38) — one bad file no longer aborts the cycle. */
+  failures: Array<{ filePath: string; error: string }>;
   results: AnalyzeTranscriptResult[];
   lastScanAt: string;
 }
@@ -37,57 +39,78 @@ export async function runCompanionScanCycle(options: {
 
   const results: AnalyzeTranscriptResult[] = [];
   const newCatches: CompanionScanSummary["newCatches"] = [];
+  const failures: CompanionScanSummary["failures"] = [];
   let skippedUnchanged = 0;
   let silentCount = 0;
   let providerRequiredCount = 0;
 
   for (const item of discovered) {
-    let stat: fs.Stats;
-    let raw: string;
+    // C38: isolate failures per file. A provider auth error, timeout, or
+    // schema failure on one file used to throw out of the whole cycle, so
+    // later files were never scanned and no partial summary was returned.
     try {
-      stat = fs.statSync(item.filePath);
-      raw = fs.readFileSync(item.filePath, "utf-8");
-    } catch {
-      continue;
-    }
+      let stat: fs.Stats;
+      let raw: string;
+      try {
+        stat = fs.statSync(item.filePath);
+        raw = fs.readFileSync(item.filePath, "utf-8");
+      } catch {
+        continue;
+      }
 
-    const contentHash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
-    if (options.store.hasUnchangedWatermark(item.filePath, stat.mtimeMs, contentHash)) {
-      skippedUnchanged += 1;
-      continue;
-    }
+      const contentHash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+      if (options.store.hasUnchangedWatermark(item.filePath, stat.mtimeMs, contentHash)) {
+        skippedUnchanged += 1;
+        continue;
+      }
 
-    const transcript = loadLocalSessionFile(item.filePath, item.source);
-    const result = await analyzeTranscript(transcript, {
-      env: options.env,
-      fetchImpl: options.fetchImpl,
-      existingConcepts: options.store.getState().concepts,
-    });
-
-    await options.store.withLock(() =>
-      options.store.recordAnalysis({
-        ...result,
-        watermark: {
-          filePath: item.filePath,
-          sessionId: transcript.id,
-          mtimeMs: stat.mtimeMs,
-          contentHash,
-          scannedAt: new Date().toISOString(),
-        },
-      })
-    );
-
-    results.push(result);
-    if (result.status === "analyzed" && result.causalCatch) {
-      newCatches.push({
-        id: result.causalCatch.id,
-        conceptName: result.causalCatch.conceptName,
-        sessionTitle: transcript.title,
+      const transcript = loadLocalSessionFile(item.filePath, item.source);
+      const result = await analyzeTranscript(transcript, {
+        env: options.env,
+        fetchImpl: options.fetchImpl,
+        existingConcepts: options.store.getState().concepts,
       });
-    } else if (result.status === "provider_required") {
-      providerRequiredCount += 1;
-    } else {
-      silentCount += 1;
+
+      // C37: only watermark on `analyzed` or `silent` outcomes. A
+      // `provider_required` session used to be watermarked, so adding an
+      // API key later never re-analysed it unless the file changed.
+      // (A session whose analysis throws is not watermarked either — the
+      // catch below records the failure and the file is retried next cycle.)
+      const watermark =
+        result.status === "provider_required"
+          ? undefined
+          : {
+              filePath: item.filePath,
+              sessionId: transcript.id,
+              mtimeMs: stat.mtimeMs,
+              contentHash,
+              scannedAt: new Date().toISOString(),
+            };
+
+      await options.store.withLock(() =>
+        options.store.recordAnalysis({
+          ...result,
+          watermark,
+        })
+      );
+
+      results.push(result);
+      if (result.status === "analyzed" && result.causalCatch) {
+        newCatches.push({
+          id: result.causalCatch.id,
+          conceptName: result.causalCatch.conceptName,
+          sessionTitle: transcript.title,
+        });
+      } else if (result.status === "provider_required") {
+        providerRequiredCount += 1;
+      } else {
+        silentCount += 1;
+      }
+    } catch (err) {
+      failures.push({
+        filePath: item.filePath,
+        error: err instanceof Error ? err.message : "Unknown scan error.",
+      });
     }
   }
 
@@ -97,6 +120,7 @@ export async function runCompanionScanCycle(options: {
     newCatches,
     silentCount,
     providerRequiredCount,
+    failures,
     results,
     lastScanAt: new Date().toISOString(),
   };

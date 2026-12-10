@@ -49,6 +49,10 @@ export interface TacitiaStore {
 }
 
 const CORRUPT_BACKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** A store lock held by a crashed process is treated as stale after this long. */
+const STORE_LOCK_STALE_MS = 30_000;
+/** How long a process waits for another process's store lock before giving up. */
+const STORE_LOCK_TIMEOUT_MS = 10_000;
 
 /**
  * Purges expired raw diff bodies (7-day TTL) and verbatim excerpts (14-day TTL)
@@ -102,9 +106,104 @@ export function purgeExpiredEphemeralData(state: TacitiaState, nowMs = Date.now(
 export class LocalJsonTacitiaStore implements TacitiaStore {
   private readonly filePath: string;
   private lockChain: Promise<void> = Promise.resolve();
+  /** Re-entrancy depth for the cross-process file lock (same instance only). */
+  private fileLockDepth = 0;
+  private fileLockToken: string | null = null;
 
   constructor(filePath: string) {
     this.filePath = filePath;
+  }
+
+  private get lockFilePath(): string {
+    return `${this.filePath}.lock`;
+  }
+
+  /**
+   * Cross-process file lock (C3). The old `withLock()` only chained promises
+   * inside one process, so the CLI and the companion server — separate
+   * processes sharing one `state.json` — could both read-modify-write and
+   * silently lose the other process's sessions/catches.
+   *
+   * The lock is an exclusive-create (`wx`) file next to `state.json`
+   * holding `pid:uuid:timestamp`. A lock older than STORE_LOCK_STALE_MS is
+   * treated as stale (crashed holder) and removed. Acquisition blocks the
+   * calling thread briefly via Atomics.wait — store writes are milliseconds,
+   * and contention is rare — so a waiting process reads fresh state after
+   * the holder releases, instead of overwriting it.
+   *
+   * Re-entrant within one store instance: public methods that already hold
+   * the lock (e.g. recordAnalysis -> getState) just increment the depth.
+   */
+  private acquireFileLockSync(timeoutMs = STORE_LOCK_TIMEOUT_MS): void {
+    if (this.fileLockDepth > 0) {
+      this.fileLockDepth += 1;
+      return;
+    }
+    this.ensureParentDir();
+    const token = `${process.pid}:${crypto.randomUUID()}:${Date.now()}`;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        const fd = fs.openSync(this.lockFilePath, "wx", 0o600);
+        try {
+          fs.writeFileSync(fd, token, "utf-8");
+        } finally {
+          fs.closeSync(fd);
+        }
+        this.fileLockDepth = 1;
+        this.fileLockToken = token;
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EEXIST") throw err;
+        // A stale lock (crashed holder) may be removed and retried.
+        try {
+          const content = fs.readFileSync(this.lockFilePath, "utf-8");
+          const stamp = Number(content.split(":").pop());
+          if (Number.isFinite(stamp) && Date.now() - stamp > STORE_LOCK_STALE_MS) {
+            fs.unlinkSync(this.lockFilePath);
+            continue;
+          }
+        } catch {
+          // Lock vanished between checks; retry.
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `Timed out waiting for the Tacitia store lock (${this.lockFilePath}). ` +
+              `Another Tacitia process may be writing, or a stale lock file needs removing.`
+          );
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+  }
+
+  private releaseFileLockSync(): void {
+    if (this.fileLockDepth > 1) {
+      this.fileLockDepth -= 1;
+      return;
+    }
+    if (this.fileLockDepth === 0) return;
+    this.fileLockDepth = 0;
+    try {
+      const content = fs.readFileSync(this.lockFilePath, "utf-8");
+      // Only remove the lock if it is still ours.
+      if (content === this.fileLockToken) fs.unlinkSync(this.lockFilePath);
+    } catch {
+      // Lock already gone (e.g. removed as stale); nothing to do.
+    }
+    this.fileLockToken = null;
+  }
+
+  /** Run `fn` while holding the cross-process file lock (re-entrant). */
+  private withFileLock<T>(fn: () => T): T {
+    this.acquireFileLockSync();
+    try {
+      return fn();
+    } finally {
+      this.releaseFileLockSync();
+    }
   }
 
   async withLock<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -114,9 +213,21 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
       release = resolve;
     });
     await prev;
+    // In-process chain + cross-process file lock: a caller holding withLock
+    // now serialises against both same-process and other-process writers.
+    // If acquiring the file lock throws (e.g. 10 s timeout), the chain
+    // promise MUST still be released — otherwise every later withLock on
+    // this instance would await a never-resolving promise forever.
+    try {
+      this.acquireFileLockSync();
+    } catch (err) {
+      release();
+      throw err;
+    }
     try {
       return await fn();
     } finally {
+      this.releaseFileLockSync();
       release();
     }
   }
@@ -174,6 +285,13 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
   }
 
   getState(nowMs = Date.now()): TacitiaState {
+    // Held under the file lock: getState can write (create-on-missing and
+    // TTL purge), so an unlocked read could race another process's write.
+    // Re-entrant, so callers already inside withLock/recordAnalysis are fine.
+    return this.withFileLock(() => this.getStateLocked(nowMs));
+  }
+
+  private getStateLocked(nowMs = Date.now()): TacitiaState {
     this.pruneStaleCorruptBackups(nowMs);
     if (!fs.existsSync(this.filePath)) {
       return this.writeAtomic(createEmptyPersonalState(), nowMs);
@@ -203,11 +321,16 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
   }
 
   hasUnchangedWatermark(filePath: string, mtimeMs: number, contentHash: string): boolean {
+    // C2: hash-only comparison. The old `|| mtime` shortcut treated a file
+    // whose content changed but whose mtime was preserved (git checkout,
+    // `cp -p`, restore from backup) as unchanged, so it was never
+    // re-analysed. `mtimeMs` is kept in the signature for callers, but no
+    // longer participates in the decision. The hash is already computed by
+    // every caller, so this costs nothing.
+    void mtimeMs;
     const state = this.getState();
     return state.watermarks.some(
-      (w) =>
-        w.filePath === filePath &&
-        (w.contentHash === contentHash || Math.abs(w.mtimeMs - mtimeMs) < 1)
+      (w) => w.filePath === filePath && w.contentHash === contentHash
     );
   }
 
@@ -217,7 +340,18 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
     transfers: TransferMatch[];
     watermark?: ScanWatermark;
   }): TacitiaState {
-    const state = this.getState();
+    // The whole read-modify-write holds the file lock (C3), so a concurrent
+    // CLI/server process cannot interleave and lose this write.
+    return this.withFileLock(() => this.recordAnalysisLocked(params));
+  }
+
+  private recordAnalysisLocked(params: {
+    session: SessionRecord;
+    causalCatch: CausalCatch | null;
+    transfers: TransferMatch[];
+    watermark?: ScanWatermark;
+  }): TacitiaState {
+    const state = this.getStateLocked();
     const now = new Date().toISOString();
 
     const sessions = [
@@ -225,10 +359,63 @@ export class LocalJsonTacitiaStore implements TacitiaStore {
       ...state.sessions.filter((s) => s.id !== params.session.id),
     ];
 
-    const catches = params.causalCatch
+    // C12: re-analysis is non-destructive. A new analysis of the same
+    // session + concept gets a fresh catch id (see analyzer.ts), so the old
+    // catch is no longer overwritten by id. When the old catch for this
+    // session + concept was already answered (or dismissed), carry that
+    // micro-unit history onto the new catch instead of discarding it, and
+    // replace the old catch so the session does not accumulate duplicates.
+    let incomingCatch = params.causalCatch;
+    if (incomingCatch) {
+      const previous = state.catches.find(
+        (c) => c.sessionId === incomingCatch!.sessionId && c.conceptSlug === incomingCatch!.conceptSlug
+      );
+      if (previous) {
+        const wasDismissed = previous.dismissed;
+        // Remap the previous answer by CHOICE TEXT, not position: the new
+        // catch's choices are re-shuffled with a seed derived from the new
+        // (unique-per-run) catch id, so the same position almost always
+        // points at a different choice. Carrying the raw index would turn
+        // a correct answer into a wrong one. If the choice text is gone
+        // (choices changed), drop the answer rather than carry a wrong one.
+        let carriedIndex: number | undefined;
+        let carriedAt: string | undefined;
+        const prevIdx = previous.microUnit.answeredIndex;
+        if (prevIdx !== undefined) {
+          const prevChoice = previous.microUnit.choices[prevIdx];
+          const newIdx =
+            prevChoice !== undefined
+              ? incomingCatch.microUnit.choices.indexOf(prevChoice)
+              : -1;
+          if (newIdx >= 0) {
+            carriedIndex = newIdx;
+            carriedAt = previous.microUnit.answeredAt;
+          }
+        }
+        if (carriedIndex !== undefined || wasDismissed || previous.microUnit.uncertainRevealed) {
+          incomingCatch = {
+            ...incomingCatch,
+            dismissed: wasDismissed || incomingCatch.dismissed,
+            microUnit: {
+              ...incomingCatch.microUnit,
+              answeredIndex: incomingCatch.microUnit.answeredIndex ?? carriedIndex,
+              answeredAt: incomingCatch.microUnit.answeredAt ?? carriedAt,
+              uncertainRevealed:
+                incomingCatch.microUnit.uncertainRevealed || previous.microUnit.uncertainRevealed,
+            },
+          };
+        }
+      }
+    }
+
+    const catches = incomingCatch
       ? [
-          params.causalCatch,
-          ...state.catches.filter((c) => c.id !== params.causalCatch!.id),
+          incomingCatch,
+          ...state.catches.filter(
+            (c) =>
+              c.id !== incomingCatch!.id &&
+              !(c.sessionId === incomingCatch!.sessionId && c.conceptSlug === incomingCatch!.conceptSlug)
+          ),
         ]
       : state.catches;
 

@@ -236,7 +236,8 @@ export function parseCodexJsonl(
     }
   }
 
-  const hash = crypto.createHash("sha256").update(raw.slice(0, 4096)).digest("hex").slice(0, 12);
+  // C12: hash the full content, not just the first 4 KB (same collision as claudeCode).
+  const hash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12);
   const id = sessionId || `codex-${hash}`;
   const firstUser = turns.find((t) => t.role === "user")?.content ?? "";
   const derivedTitle =
