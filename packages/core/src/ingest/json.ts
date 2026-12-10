@@ -84,9 +84,11 @@ export function parseJsonTranscripts(
           ? (rec.sources[0] as Record<string, unknown>)
           : undefined;
 
+      // C12: hash all turns, not just the first 3 — transcripts sharing
+      // the first 3 turns used to collide.
       const hash = crypto
         .createHash("sha256")
-        .update(JSON.stringify(turns.slice(0, 3)))
+        .update(JSON.stringify(turns))
         .digest("hex")
         .slice(0, 12);
 

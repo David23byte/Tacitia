@@ -18,6 +18,68 @@ export const LocalProviderConfigSchema = z.object({
 
 export type LocalProviderConfig = z.infer<typeof LocalProviderConfigSchema>;
 
+/**
+ * Provider settings that `POST /api/settings/provider` is allowed to change.
+ * `bridgeToken` is deliberately NOT in this list (C10): the bridge token can
+ * only be created/rotated via `rotateBridgeToken()` / the dedicated bridge
+ * endpoint, never by mass-assigning a provider-settings patch.
+ */
+export const PROVIDER_SETTINGS_FIELDS = [
+  "preferredProvider",
+  "anthropicApiKey",
+  "openaiApiKey",
+  "geminiApiKey",
+  "anthropicBaseUrl",
+  "openaiBaseUrl",
+  "geminiBaseUrl",
+] as const;
+export type ProviderSettingsField = (typeof PROVIDER_SETTINGS_FIELDS)[number];
+
+/**
+ * Validate a custom LLM provider base URL (C4).
+ *
+ * Accepts `https:` anywhere (the normal case for hosted gateways) and
+ * `http:` only for loopback hosts, so a local Ollama / LiteLLM gateway on
+ * the same machine keeps working. Rejects anything else — in particular a
+ * remote `http://` host, which would send the provider API key and the full
+ * transcript in cleartext to an arbitrary server — as well as unparseable
+ * URLs and URLs carrying embedded credentials.
+ *
+ * Throws an Error with a human-readable message; callers at the API boundary
+ * surface it as a 400.
+ */
+export function validateProviderBaseUrl(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid provider base URL: ${url}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Provider base URL must not contain embedded credentials.");
+  }
+  if (parsed.protocol === "https:") return;
+  if (parsed.protocol === "http:") {
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+      return;
+    }
+    throw new Error(
+      "Provider base URL must use https, except http://localhost (or 127.0.0.1 / ::1) for a local gateway."
+    );
+  }
+  throw new Error("Provider base URL must use https, except http://localhost for a local gateway.");
+}
+
+export function isValidProviderBaseUrl(url: string): boolean {
+  try {
+    validateProviderBaseUrl(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getTacitiaHomeDir(): string {
   return process.env.TACITIA_HOME || path.join(os.homedir(), ".tacitia");
 }
@@ -44,8 +106,15 @@ export function loadLocalProviderConfig(
 
 export function saveLocalProviderConfig(
   patch: Partial<LocalProviderConfig>,
-  configPath: string = getDefaultTacitiaConfigPath()
+  configPath: string = getDefaultTacitiaConfigPath(),
+  options: { allowBridgeToken?: boolean } = {}
 ): LocalProviderConfig {
+  // C10: bridgeToken must never be set through a generic provider patch.
+  // Only the dedicated rotation path (rotateBridgeToken) may set it.
+  if (!options.allowBridgeToken && "bridgeToken" in patch && patch.bridgeToken !== undefined) {
+    throw new Error("bridgeToken cannot be set via provider settings. Use the bridge token rotation endpoint instead.");
+  }
+
   const current = loadLocalProviderConfig(configPath);
   const next: LocalProviderConfig = { ...current };
 
@@ -57,6 +126,11 @@ export function saveLocalProviderConfig(
     } else {
       (next as Record<string, string>)[k] = trimmed;
     }
+  }
+
+  // C4: validate any custom provider base URL before it is persisted.
+  for (const field of ["anthropicBaseUrl", "openaiBaseUrl", "geminiBaseUrl"] as const) {
+    if (next[field]) validateProviderBaseUrl(next[field]);
   }
 
   const validated = LocalProviderConfigSchema.parse(next);
@@ -89,7 +163,7 @@ export function rotateBridgeToken(
   configPath: string = getDefaultTacitiaConfigPath()
 ): string {
   const token = `tac_bridge_${crypto.randomBytes(18).toString("hex")}`;
-  saveLocalProviderConfig({ bridgeToken: token }, configPath);
+  saveLocalProviderConfig({ bridgeToken: token }, configPath, { allowBridgeToken: true });
   return token;
 }
 

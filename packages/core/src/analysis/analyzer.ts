@@ -141,7 +141,17 @@ export async function analyzeTranscript(
   });
 
   const normalizedSlug = normalizeConceptSlug(payload.conceptSlug);
-  const catchId = `catch-${crypto.createHash("sha256").update(`${transcript.id}:${normalizedSlug}`).digest("hex").slice(0, 10)}`;
+  // C12: the catch id is unique per analysis run, not deterministic from
+  // transcript + slug. The old deterministic id meant re-analysing the same
+  // session with the same concept overwrote the previous catch — including
+  // its answered micro-unit history. store.recordAnalysis() now also
+  // preserves an answered/dismissed micro-unit when a session + concept is
+  // re-analysed, so re-analysis is non-destructive on both layers.
+  const catchId = `catch-${crypto
+    .createHash("sha256")
+    .update(`${transcript.id}:${normalizedSlug}:${now}`)
+    .digest("hex")
+    .slice(0, 16)}`;
   const microId = `mu-${catchId.slice(6)}`;
   const shuffled = shuffleChoicesDeterministically(
     payload.microUnit.choices,

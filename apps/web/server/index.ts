@@ -14,6 +14,7 @@ import {
   getDefaultTacitiaConfigPath,
   getDefaultTacitiaStorePath,
   getOrCreateBridgeToken,
+  PROVIDER_SETTINGS_FIELDS,
   ingestRawContent,
   loadLocalSessionFile,
   LocalJsonTacitiaStore,
@@ -175,7 +176,21 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
     res.json({ ok: true, provider: detectProviderStatus(getEffectiveEnv()), daemonActive });
   });
 
-  // Same-origin / allowlisted local UI bootstrap for per-boot loopback token
+  // Loopback-token bootstrap (C6).
+  //
+  // The per-boot token is a same-machine convenience, NOT a security
+  // boundary against other local software: any process running as the same
+  // user can already read ~/.tacitia/config.json directly. Its job is only
+  // to keep cross-site web pages from obtaining it. So bootstrap requires
+  // proof the requester is the local UI in a browser:
+  //   - an allowlisted Origin, provided Sec-Fetch-Site is not cross-site
+  //     (covers dev mode, where the Vite proxy forwards the same-origin
+  //     fetch to 127.0.0.1:4319 — a direct cross-origin fetch from
+  //     localhost:5173 is denied even with an allowlisted Origin), OR
+  //   - Sec-Fetch-Site: same-origin (covers the companion UI, whose
+  //     same-origin GET fetch sends no Origin header at all — a literal
+  //     Origin-only rule would break the UI's own bootstrap).
+  // Origin-less non-browser requests (curl, any local app) are rejected.
   app.get("/api/bootstrap", (req, res) => {
     const secFetchSite = req.headers["sec-fetch-site"];
     if (secFetchSite === "cross-site") {
@@ -183,11 +198,22 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
       return;
     }
     const origin = req.headers.origin;
-    if (origin && !allowedOrigins.has(origin)) {
-      res.status(403).json({ error: "Bootstrap origin denied." });
+    if (origin) {
+      if (!allowedOrigins.has(origin)) {
+        res.status(403).json({ error: "Bootstrap origin denied." });
+        return;
+      }
+      res.json({ token: authToken });
       return;
     }
-    res.json({ token: authToken });
+    if (secFetchSite === "same-origin") {
+      res.json({ token: authToken });
+      return;
+    }
+    res.status(403).json({
+      error:
+        "Bootstrap requires an allowlisted Origin or a same-origin browser request. The loopback token is a same-machine convenience, not a security boundary against other local software.",
+    });
   });
 
   // Require per-boot loopback token (full UI) OR least-privilege bridge token (ingest/status only)
@@ -337,7 +363,12 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
 
   app.post("/api/settings/provider", (req, res) => {
     try {
-      const body = (req.body || {}) as {
+      // C10: whitelist provider fields only. The raw body used to be passed
+      // straight through, so a caller could set `bridgeToken` via this
+      // endpoint and bypass the dedicated rotation path. saveLocalProviderConfig
+      // also rejects bridgeToken in a provider patch (defence in depth).
+      const rawBody = (req.body || {}) as Record<string, unknown>;
+      const body: {
         preferredProvider?: "anthropic" | "openai" | "gemini";
         anthropicApiKey?: string;
         openaiApiKey?: string;
@@ -345,7 +376,18 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
         anthropicBaseUrl?: string;
         openaiBaseUrl?: string;
         geminiBaseUrl?: string;
-      };
+      } = {};
+      // Single source of truth for the whitelist (config.ts) — no second
+      // copy of the field list to drift. Non-string values are rejected
+      // (previously Zod 400'd them; silently dropping them would hide a
+      // client bug).
+      for (const field of PROVIDER_SETTINGS_FIELDS) {
+        if (!(field in rawBody)) continue;
+        if (typeof rawBody[field] !== "string") {
+          throw new Error(`Invalid provider setting: ${field} must be a string.`);
+        }
+        (body as Record<string, string>)[field] = rawBody[field] as string;
+      }
       saveLocalProviderConfig(body, configPath);
       res.json({ provider: detectProviderStatus(getEffectiveEnv()) });
     } catch (err) {
@@ -463,43 +505,60 @@ export function createTacitiaApp(options: CreateTacitiaAppOptions = {}) {
 
       const effectiveEnv = getEffectiveEnv();
       const results = [];
+      const failures: Array<{ filePath: string; error: string }> = [];
       let skippedUnchanged = 0;
 
       for (const fp of targets) {
-        const stat = fs.statSync(fp);
-        const raw = fs.readFileSync(fp, "utf-8");
-        const contentHash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+        // C38: isolate failures per file — one file disappearing mid-scan
+        // or one provider error used to abort the whole scan with a 500.
+        // C37: do not watermark `provider_required` sessions, so adding a
+        // key later re-analyses them.
+        try {
+          const stat = fs.statSync(fp);
+          const raw = fs.readFileSync(fp, "utf-8");
+          const contentHash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
 
-        if (personalStore.hasUnchangedWatermark(fp, stat.mtimeMs, contentHash)) {
-          skippedUnchanged += 1;
-          continue;
+          if (personalStore.hasUnchangedWatermark(fp, stat.mtimeMs, contentHash)) {
+            skippedUnchanged += 1;
+            continue;
+          }
+
+          const transcript = loadLocalSessionFile(fp, sourceByPath.get(fp));
+          const result = await analyzeTranscript(transcript, {
+            env: effectiveEnv,
+            fetchImpl: options.fetchImpl,
+            existingConcepts: personalStore.getState().concepts,
+          });
+          const watermark =
+            result.status === "provider_required"
+              ? undefined
+              : {
+                  filePath: fp,
+                  sessionId: transcript.id,
+                  mtimeMs: stat.mtimeMs,
+                  contentHash,
+                  scannedAt: new Date().toISOString(),
+                };
+          await personalStore.withLock(() =>
+            personalStore.recordAnalysis({
+              ...result,
+              watermark,
+            })
+          );
+          results.push(result);
+        } catch (err) {
+          failures.push({
+            filePath: fp,
+            error: err instanceof Error ? err.message : "Failed to scan file.",
+          });
         }
-
-        const transcript = loadLocalSessionFile(fp, sourceByPath.get(fp));
-        const result = await analyzeTranscript(transcript, {
-          env: effectiveEnv,
-          fetchImpl: options.fetchImpl,
-          existingConcepts: personalStore.getState().concepts,
-        });
-        await personalStore.withLock(() =>
-          personalStore.recordAnalysis({
-            ...result,
-            watermark: {
-              filePath: fp,
-              sessionId: transcript.id,
-              mtimeMs: stat.mtimeMs,
-              contentHash,
-              scannedAt: new Date().toISOString(),
-            },
-          })
-        );
-        results.push(result);
       }
 
       lastDaemonScanAt = new Date().toISOString();
       res.json({
         scannedCount: results.length,
         skippedUnchanged,
+        failures,
         results,
         personalState: personalStore.getState(),
       });

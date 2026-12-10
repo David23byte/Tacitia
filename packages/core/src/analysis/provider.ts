@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ConceptCategorySchema, MicroUnitKindSchema } from "../types.js";
+import { validateProviderBaseUrl } from "../storage/config.js";
 import {
   compileGeminiResponseSchema,
   compileStrictJsonSchema,
@@ -205,6 +206,30 @@ export async function callLlmForCausalCatch(params: {
     baseDelayMs: params.retryBaseDelayMs ?? 400,
   };
   const signal = AbortSignal.timeout(timeoutMs);
+
+  // C4 (env path): the ACTIVE provider's custom base URL from
+  // TACITIA_*_BASE_URL is validated here, so an invalid override fails fast
+  // instead of sending the API key and the full transcript to an arbitrary
+  // host. Only the active provider's URL is checked — a stale invalid URL
+  // for an unused provider must not break calls to the active one.
+  // Config-file overrides are validated on save in config.ts.
+  const baseUrlEnvKey =
+    params.provider === "anthropic"
+      ? "TACITIA_ANTHROPIC_BASE_URL"
+      : params.provider === "openai"
+        ? "TACITIA_OPENAI_BASE_URL"
+        : "TACITIA_GEMINI_BASE_URL";
+  const customBaseUrl = env[baseUrlEnvKey];
+  if (customBaseUrl) {
+    try {
+      validateProviderBaseUrl(customBaseUrl);
+    } catch (err) {
+      throw new ProviderResponseError(
+        params.provider,
+        err instanceof Error ? err.message : "Invalid provider base URL."
+      );
+    }
+  }
 
   let rawStructured: unknown;
 

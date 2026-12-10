@@ -59,7 +59,8 @@ export function parseMarkdownTranscript(
   const redacted = redactSecrets(raw);
   const explicitTurns = parseExplicitHeaders(redacted.text);
 
-  const hash = crypto.createHash("sha256").update(raw.slice(0, 4096)).digest("hex").slice(0, 12);
+  // C12: hash the full content, not just the first 4 KB.
+  const hash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12);
   const firstLine =
     explicitTurns?.find((t) => t.role === "user")?.content ??
     redacted.text.split(/\r?\n/).find((l) => l.trim().length > 0) ??
