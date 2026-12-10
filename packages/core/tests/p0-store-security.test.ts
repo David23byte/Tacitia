@@ -142,12 +142,12 @@ describe("P0 store + security fixes (C2, C3, C4, C10, C12, C37, C38)", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tacitia-p0-c3-"));
     try {
       const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-      const tsxBin = path.join(
-        repoRoot,
-        "node_modules",
-        ".bin",
-        process.platform === "win32" ? "tsx.cmd" : "tsx"
-      );
+      // Run tsx through node directly (node <tsx/dist/cli.mjs> <cli.ts> …),
+      // not via the node_modules/.bin/tsx launcher. On Windows that launcher
+      // is tsx.cmd, and Node's execFile cannot spawn .cmd/.bat files — it
+      // fails with EINVAL (spawn). Invoking node directly is cross-platform
+      // and needs no shell, so no shell interpolation is involved.
+      const tsxCli = path.join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
       const cliPath = path.join(repoRoot, "packages", "core", "src", "cli.ts");
       const storePath = path.join(tmpDir, "state.json");
 
@@ -165,8 +165,8 @@ describe("P0 store + security fixes (C2, C3, C4, C10, C12, C37, C38)", () => {
       const runCli = (file: string) =>
         new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
           execFile(
-            tsxBin,
-            [cliPath, "ingest", file],
+            process.execPath,
+            [tsxCli, cliPath, "ingest", file],
             {
               env: { ...process.env, TACITIA_STORE_PATH: storePath, TACITIA_CONFIG_PATH: path.join(tmpDir, "config.json") },
               timeout: 60_000,
